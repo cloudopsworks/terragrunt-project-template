@@ -1,0 +1,19 @@
+##
+# (c) 2021-2026
+#     Cloud Ops Works LLC - https://cloudops.works/
+#     Find us on:
+#       GitHub: https://github.com/cloudopsworks
+#       WebSite: https://cloudops.works
+#     Distributed Under Apache v2.0 License
+#
+variables:
+  - name: default_digitalocean_region
+    order: 1
+    description: "Default DigitalOcean region slug"
+    type: string
+    default: "nyc3"
+    validations:
+      - required
+
+partials:
+  - ../../parts/*.hcl

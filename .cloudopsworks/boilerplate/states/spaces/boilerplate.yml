@@ -1,0 +1,22 @@
+##
+# (c) 2021-2026
+#     Cloud Ops Works LLC - https://cloudops.works/
+#     Find us on:
+#       GitHub: https://github.com/cloudopsworks
+#       WebSite: https://cloudops.works
+#     Distributed Under Apache v2.0 License
+#
+variables:
+  - name: terraform_state_bucket
+    order: 1
+    description: "Existing private, versioned DigitalOcean Spaces bucket for Terraform state"
+    type: string
+    validations:
+      - required
+  - name: terraform_state_region
+    order: 2
+    description: "DigitalOcean Spaces region slug for the state bucket"
+    type: string
+    default: "nyc3"
+    validations:
+      - required

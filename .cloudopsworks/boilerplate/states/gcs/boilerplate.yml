@@ -11,9 +11,10 @@ variables:
     order: 1
     description: "Terraform State Google Cloud Bucket"
     type: string
-  - name: terraform_state_encryption_key
-    order: 2
-    description: "Terraform State KMS Encryption Key, if not set, no encryption will be used (not recommended)"
-    default: ""
     validations:
       - required
+  - name: terraform_state_encryption_key
+    order: 2
+    description: "Optional customer-managed Cloud KMS key for the Terraform state bucket"
+    type: string
+    default: ""

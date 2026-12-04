@@ -1,0 +1,14 @@
+##
+# (c) 2021-2026
+#     Cloud Ops Works LLC - https://cloudops.works/
+#     Find us on:
+#       GitHub: https://github.com/cloudopsworks
+#       WebSite: https://cloudops.works
+#     Distributed Under Apache v2.0 License
+#
+{{- if not (regexMatch "^[a-z0-9]+(-[a-z0-9]+)*$" .terraform_state_region) }}
+{{- fail "terraform_state_region must be a lowercase DigitalOcean Spaces region slug, for example nyc3" }}
+{{- end }}
+spaces:
+  bucket: {{ .terraform_state_bucket | quote }}
+  region: {{ .terraform_state_region | quote }}
