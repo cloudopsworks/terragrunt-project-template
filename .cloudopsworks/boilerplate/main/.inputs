@@ -1,3 +1,11 @@
+##
+# (c) 2021-2026
+#     Cloud Ops Works LLC - https://cloudops.works/
+#     Find us on:
+#       GitHub: https://github.com/cloudopsworks
+#       WebSite: https://cloudops.works
+#     Distributed Under Apache v2.0 License
+#
 target_cloud: {{ .target_cloud }}
 mongodb: {{ .mongodb }}
 openai: {{ .openai }}
@@ -7,4 +15,6 @@ maintainer_id: {{ .maintainer_id }}
 maintainer_email: {{ .maintainer_email }}
 zone_ownership_by: {{ .zone_ownership_by }}
 zone_managed_by: {{ .zone_managed_by }}
+runner_set_enabled: {{ .runner_set_enabled }}
+runner_set_name: {{ .runner_set_name | quote }}
 state_type: {{ .state_type }}

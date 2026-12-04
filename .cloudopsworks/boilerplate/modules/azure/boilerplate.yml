@@ -31,58 +31,14 @@ variables:
       - required
   - name: use_msi
     order: 3
-    description: "Use Managed Service Identity"
+    description: "Use managed identity for the AzureRM provider (false for service principal authentication)"
     type: bool
     default: false
-    validations:
-      - required
   - name: resource_provider_registrations
     order: 4
-    description: "Resource Provider Registrations"
+    description: "AzureRM resource provider registration mode; none assumes required providers are already registered"
     type: string
-    default: false
-    confirm: true
-    validations:
-      - required
-
-  - name: terraform_state_subscription_id
-    order: 5
-    description: "Terraform State Subscription ID"
-    type: string
-    default: "{{ .default_subscription_id }}"
-    confirm: true
-    validations:
-      - required
-  - name: terraform_state_resource_group_name
-    order: 6
-    description: "Terraform State Resource Group Name"
-    type: string
-    default: "terraform-state"
-    confirm: true
-    validations:
-      - required
-  - name: terraform_state_storage_account_name
-    order: 7
-    description: "Terraform State Storage Account Name"
-    type: string
-    default: "terraformstate"
-    confirm: true
-    validations:
-      - required
-  - name: terraform_state_container_name
-    order: 8
-    description: "Terraform State Container Name"
-    type: string
-    default: "terraform-state"
-    confirm: true
-    validations:
-      - required
-  - name: terraform_state_tenant_id
-    order: 9
-    description: "Terraform State Tenant ID"
-    type: string
-    default: "{{ .tenant_id }}"
-    confirm: true
+    default: "none"
     validations:
       - required
 
@@ -91,7 +47,6 @@ variables:
     description: "MongoDB Atlas Secret KeyVault Name"
     type: string
     default: "secret_kv"
-    confirm: true
     validations:
       - required
   - name: mongodb_secret_keyvault_resourcegroup_name
@@ -99,7 +54,6 @@ variables:
     description: "MongoDB Atlas Secret KeyVault Resource Group Name"
     type: string
     default: "secret_rg"
-    confirm: true
     validations:
       - required
   - name: mongodb_secret_name_filter
@@ -107,7 +61,6 @@ variables:
     description: "MongoDB Atlas Secret Name Filter"
     type: string
     default: "mongodb-atlas-admin-"
-    confirm: true
     validations:
       - required
 

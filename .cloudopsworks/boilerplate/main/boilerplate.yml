@@ -125,11 +125,11 @@ dependencies:
     output-folder: .
     skip: "{{ ne .state_type \"s3\" }}"
   - name: gcp_state_config
-    template-url: ../states/gcp
+    template-url: ../states/gcs
     output-folder: .
     skip: "{{ ne .state_type \"gcs\" }}"
   - name: azure_state_config
-    template-url: ../states/azure
+    template-url: ../states/azurerm
     output-folder: .
     skip: "{{ ne .state_type \"azurerm\" }}"
   - name: cicd
