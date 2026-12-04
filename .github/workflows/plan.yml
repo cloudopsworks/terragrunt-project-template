@@ -109,7 +109,13 @@ jobs:
         id: deploy_conf
         uses: mikefarah/yq@master
         with:
-          cmd: yq -o=json -I=0 '.cd.deployments' .cloudopsworks/cloudopsworks-ci.yaml
+          cmd: |
+            set -e
+            if [ -f state_conf.yaml ]; then
+              spaces=$(yq 'has("spaces")' state_conf.yaml)
+              printf 'spaces=%s\n' "$spaces" >> "$GITHUB_OUTPUT"
+            fi
+            yq -o=json -I=0 '.cd.deployments' .cloudopsworks/cloudopsworks-ci.yaml
 
       - name: Update Terragrunt folders
         id: terragrunt_folders
@@ -204,17 +210,31 @@ jobs:
             git push origin $HEAD_REF
           fi
 
+      - name: Check Spaces state credentials
+        if: ${{ steps.deploy_conf.outputs.spaces == 'true' }}
+        shell: bash
+        env:
+          STATE_KEY: ${{ secrets.DO_STATE_ACCESS_KEY_ID }}
+          STATE_SECRET: ${{ secrets.DO_STATE_SECRET_ACCESS_KEY }}
+        run: |
+          if [[ -z "$STATE_KEY" || -z "$STATE_SECRET" ]]; then
+            echo "::error::Spaces state requires DO_STATE_ACCESS_KEY_ID and DO_STATE_SECRET_ACCESS_KEY."
+            exit 1
+          fi
+          echo 'AWS_SESSION_TOKEN=' >> "$GITHUB_ENV"
+
       - name: Terragrunt Validate All
         id: validate
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           GITHUB_TOKEN: ${{ secrets.BOT_TOKEN }}
-          AWS_ACCESS_KEY_ID: ${{ secrets.DEPLOYMENT_AWS_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.DEPLOYMENT_AWS_SECRET_ACCESS_KEY }}
+          AWS_ACCESS_KEY_ID: ${{ secrets[steps.deploy_conf.outputs.spaces == 'true' && 'DO_STATE_ACCESS_KEY_ID' || 'DEPLOYMENT_AWS_ACCESS_KEY_ID'] }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets[steps.deploy_conf.outputs.spaces == 'true' && 'DO_STATE_SECRET_ACCESS_KEY' || 'DEPLOYMENT_AWS_SECRET_ACCESS_KEY'] }}
           ARM_CLIENT_ID: ${{ secrets.DEPLOYMENT_AZURE_SERVICE_ID }}
           ARM_CLIENT_SECRET: ${{ secrets.DEPLOYMENT_AZURE_SERVICE_SECRET }}
           ARM_TENANT_ID: ${{ secrets.DEPLOYMENT_AZURE_TENANT_ID }}
-          GOOGLE_CREDENTIALS: ${{ secrets.DEPLOYMENT_GCP_CREDENTIALS }}
+          DIGITALOCEAN_TOKEN: ${{ secrets.DIGITALOCEAN_TOKEN }}
+          GOOGLE_CREDENTIALS: ${{ secrets.DEPLOY_GCP_CREDENTIALS }}
           HELM_EXPERIMENTAL_OCI: "1"
           GITHUB_API_TOKEN: ${{ secrets.BOT_TOKEN }}
         continue-on-error: true
@@ -248,7 +268,7 @@ jobs:
           ARM_CLIENT_ID: ${{ secrets.DEPLOYMENT_AZURE_SERVICE_ID }}
           ARM_CLIENT_SECRET: ${{ secrets.DEPLOYMENT_AZURE_SERVICE_SECRET }}
           ARM_TENANT_ID: ${{ secrets.DEPLOYMENT_AZURE_TENANT_ID }}
-          GOOGLE_CREDENTIALS: ${{ secrets.DEPLOYMENT_GCP_CREDENTIALS }}
+          GOOGLE_CREDENTIALS: ${{ secrets.DEPLOY_GCP_CREDENTIALS }}
           HELM_EXPERIMENTAL_OCI: "1"
           GITHUB_API_TOKEN: ${{ secrets.BOT_TOKEN }}
           PULL_REQUEST_NUMBER: ${{ github.event.pull_request.number }}
@@ -290,12 +310,13 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           GITHUB_TOKEN: ${{ secrets.BOT_TOKEN }}
-          AWS_ACCESS_KEY_ID: ${{ secrets.DEPLOYMENT_AWS_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.DEPLOYMENT_AWS_SECRET_ACCESS_KEY }}
+          AWS_ACCESS_KEY_ID: ${{ secrets[steps.deploy_conf.outputs.spaces == 'true' && 'DO_STATE_ACCESS_KEY_ID' || 'DEPLOYMENT_AWS_ACCESS_KEY_ID'] }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets[steps.deploy_conf.outputs.spaces == 'true' && 'DO_STATE_SECRET_ACCESS_KEY' || 'DEPLOYMENT_AWS_SECRET_ACCESS_KEY'] }}
           ARM_CLIENT_ID: ${{ secrets.DEPLOYMENT_AZURE_SERVICE_ID }}
           ARM_CLIENT_SECRET: ${{ secrets.DEPLOYMENT_AZURE_SERVICE_SECRET }}
           ARM_TENANT_ID: ${{ secrets.DEPLOYMENT_AZURE_TENANT_ID }}
-          GOOGLE_CREDENTIALS: ${{ secrets.DEPLOYMENT_GCP_CREDENTIALS }}
+          DIGITALOCEAN_TOKEN: ${{ secrets.DIGITALOCEAN_TOKEN }}
+          GOOGLE_CREDENTIALS: ${{ secrets.DEPLOY_GCP_CREDENTIALS }}
           HOOP_APIKEY: ${{ secrets.HOOP_INTEGRATION_API_KEY }}
           HOOP_APIURL: ${{ vars.HOOP_INTEGRATION_API_URL }}
           HELM_EXPERIMENTAL_OCI: "1"
