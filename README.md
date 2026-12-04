@@ -156,12 +156,15 @@ Enter the command, not a shell script. Quote arguments containing spaces or
 resource addresses with string keys. Dispatch arguments are visible; never include secrets.
 
 **Existing repositories:** provision environments, map existing directory
-layouts and credentials, and land the `.github/scripts/terragrunt-*.cjs`
-helpers on the base branch before switching the workflows. The PR workflow deliberately
-loads the reporters from the trusted base, not from the proposed changes.
+layouts and credentials, and land the `.cloudopsworks/hooks/terragrunt-*.cjs`
+helpers on the base branch before switching the workflows for the first time. Tronador ships
+these helpers with subsequent upgrades. The PR workflow deliberately loads them from the
+trusted base, not from the proposed changes.
 
 For local review, run `node --test tests/*.test.cjs` and `bash tests/scaffold.sh`.
-The fixtures use temporary repositories and local state, not cloud credentials.
+Run `bash tests/upgrade.sh <previous-tag>` to verify that a standard Tronador upgrade
+installs both workflows and their helpers. The fixtures use temporary repositories and local
+state, not cloud credentials.
 
 ## Terragrunt operations
 ### Plan output

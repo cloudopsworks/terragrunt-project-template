@@ -77,7 +77,7 @@ jobs:
             const {
               GITHUB_WORKSPACE, IAC_OPERATION: action, IAC_TARGET: target, IAC_SCOPE: scope,
             } = process.env;
-            const {parseDispatch} = require('./.github/scripts/terragrunt-dispatch.cjs');
+            const {parseDispatch} = require('./.cloudopsworks/hooks/terragrunt-dispatch.cjs');
             const {operation, args} = parseDispatch(action);
             if (['apply', 'destroy'].includes(operation) && context.payload.repository.private !== true) {
               throw new Error('Saved plan binaries may contain secrets. Refusing to publish them in a public repository.');
@@ -198,7 +198,7 @@ jobs:
             const fs = require('node:fs');
             const path = require('node:path');
             const {createHash} = require('node:crypto');
-            const {captureSavedPlan, summarizePlan, writePlanSummary} = require('./.github/scripts/terragrunt-plan-summary.cjs');
+            const {captureSavedPlan, summarizePlan, writePlanSummary} = require('./.cloudopsworks/hooks/terragrunt-plan-summary.cjs');
             const {IAC_OPERATION: operation, IAC_SCOPE: scope, IAC_TARGET: target, GH_TOKEN: readToken} = process.env;
             const workspace = fs.realpathSync(process.env.GITHUB_WORKSPACE);
             const scopeDir = path.resolve(workspace, scope);
@@ -340,7 +340,7 @@ jobs:
               core.setSecret(basic);
               Object.assign(process.env, {GIT_CONFIG_COUNT:'1', GIT_CONFIG_KEY_0:`http.${process.env.GITHUB_SERVER_URL}/.extraheader`, GIT_CONFIG_VALUE_0:'AUTHORIZATION: basic '+basic});
             }
-            const {customArgv} = require('./.github/scripts/terragrunt-dispatch.cjs');
+            const {customArgv} = require('./.cloudopsworks/hooks/terragrunt-dispatch.cjs');
             await exec.exec('terragrunt', customArgv(args), {cwd:process.env.IAC_SCOPE, silent:true});
 
   deploy:

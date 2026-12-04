@@ -17,7 +17,7 @@ const os = require('node:os');
 const path = require('node:path');
 const {createHash} = require('node:crypto');
 const test = require('node:test');
-const {captureSavedPlan} = require('../.github/scripts/terragrunt-plan-summary.cjs');
+const {captureSavedPlan} = require('../.cloudopsworks/hooks/terragrunt-plan-summary.cjs');
 
 const workflow = JSON.parse(execFileSync('yq', ['-o=json', '.', path.join(__dirname, '../.github/workflows/deploy.yml')], {encoding: 'utf8'}));
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
@@ -25,9 +25,9 @@ function script(job, step) {
   const source = workflow.jobs[job].steps.find(entry => entry.name === step).with.script;
   return new AsyncFunction('exec', 'core', 'context', 'github', 'require', 'process', source);
 }
-const dispatch = require('../.github/scripts/terragrunt-dispatch.cjs');
+const dispatch = require('../.cloudopsworks/hooks/terragrunt-dispatch.cjs');
 const {parseDispatch} = dispatch;
-const workflowRequire = name => name === './.github/scripts/terragrunt-dispatch.cjs' ? dispatch : require(name);
+const workflowRequire = name => name === './.cloudopsworks/hooks/terragrunt-dispatch.cjs' ? dispatch : require(name);
 const custom = script('custom', 'Run the requested command in the validated unit');
 const currentBranch = script('preload', 'Require the current default branch commit');
 const validate = script('preload', 'Validate environment, scope and operation arguments');
@@ -156,7 +156,7 @@ test('manual destroy plans skip reference files, normalize legacy tfplan.out, an
     },
   };
   function deps(id) {
-    if (id !== './.github/scripts/terragrunt-plan-summary.cjs') return require(id);
+    if (id !== './.cloudopsworks/hooks/terragrunt-plan-summary.cjs') return require(id);
     return {captureSavedPlan, summarizePlan: async ({planFile}) => {
       assert.equal(fs.readFileSync(planFile, 'utf8'), 'private binary plan');
       return '1 destroy';
@@ -183,7 +183,7 @@ test('a plan with no safe summary cannot provide a mutation artifact', async t =
     return {exitCode: 0, stdout: 'a private plan value'};
   }};
   let summary;
-  const deps = id => id !== './.github/scripts/terragrunt-plan-summary.cjs' ? require(id) : {
+  const deps = id => id !== './.cloudopsworks/hooks/terragrunt-plan-summary.cjs' ? require(id) : {
     captureSavedPlan,
     summarizePlan: async () => { throw new Error('A private diagnostic'); },
     writePlanSummary: async ({rows}) => { summary = rows; },

@@ -114,7 +114,7 @@ jobs:
           script: |
             const path = require('node:path');
             const baseWorkspace = path.resolve('.plan-tools', process.env.SOURCE_DIR);
-            const {runPrPlans} = require(path.join(baseWorkspace, '.github/scripts/terragrunt-pr-plan.cjs'));
+            const {runPrPlans} = require(path.join(baseWorkspace, '.cloudopsworks/hooks/terragrunt-pr-plan.cjs'));
             if (process.env.GH_TOKEN) {
               // Scoped to child git processes; do not persist credentials on the runner.
               const basic = Buffer.from('x-access-token:' + process.env.GH_TOKEN).toString('base64');

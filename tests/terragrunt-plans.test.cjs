@@ -15,8 +15,8 @@ const {execFileSync,spawn} = require('node:child_process');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const {selectUnits, runPrPlans} = require('../.github/scripts/terragrunt-pr-plan.cjs');
-const {projectForSummary, summarizePlan, writePlanSummary, statusTable} = require('../.github/scripts/terragrunt-plan-summary.cjs');
+const {selectUnits, runPrPlans} = require('../.cloudopsworks/hooks/terragrunt-pr-plan.cjs');
+const {projectForSummary, summarizePlan, writePlanSummary, statusTable} = require('../.cloudopsworks/hooks/terragrunt-plan-summary.cjs');
 
 function mkCore(){
   let text = '';
