@@ -12,11 +12,13 @@ on:
     branches:
       - main
       - master
-      - develop
       - support/**
       - release/**
     paths-ignore:
-      - .cloudopsworks/boilerplate/**
+      - .cloudopsworks/**
+      - .github/workflows/deploy.yml
+      - AGENTS.md
+      - CLAUDE.md
 
 concurrency:
   group: plan-deploy-${{ github.repository }}
