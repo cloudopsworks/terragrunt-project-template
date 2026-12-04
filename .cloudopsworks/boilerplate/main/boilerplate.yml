@@ -125,7 +125,7 @@ dependencies:
     output-folder: .
     skip: "{{ ne .state_type \"s3\" }}"
   - name: gcp_state_config
-    template-url: ../states/gcs
+    template-url: ../states/gcp
     output-folder: .
     skip: "{{ ne .state_type \"gcs\" }}"
   - name: azure_state_config

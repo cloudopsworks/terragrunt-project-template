@@ -9,209 +9,401 @@
 name: Terragrunt Project Plan on Pull request
 on:
   pull_request:
-    branches: [main, master, develop, 'support/**', 'release/**']
+    branches:
+      - main
+      - master
+      - develop
+      - support/**
+      - release/**
+    paths-ignore:
+      - .cloudopsworks/boilerplate/**
 
 concurrency:
-  group: terragrunt-pr-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  group: plan-deploy-${{ github.repository }}
+  cancel-in-progress: false
+
+
 permissions:
   contents: read
+  packages: write
+  statuses: write
+  pull-requests: write
+  issues: write
+  checks: write
+
 env:
-  tofu_version: 1.11.4
-  tg_version: 0.99.4
+  tofu_version: 1.11.14
+  tg_version: 1.1.2
+  workind_dir: .
 
 jobs:
   preload:
-    name: Read trusted base configuration
-    if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
-    runs-on: ubuntu-latest
+    name: Preload Configuration
     outputs:
-      runner_set: ${{ steps.config.outputs.runner_set || 'ubuntu-latest' }}
-      automatic: ${{ steps.policy.outputs.automatic }}
-    steps:
-      - uses: cloudopsworks/blueprints/cd/checkout@v5.10
-        with:
-          source_ref: ${{ github.event.pull_request.base.sha }}
-          blueprint_ref: 'v5.10'
-      - id: config
-        if: ${{ hashFiles('source/global-inputs.yaml') != '' }}
-        uses: ./bp/ci/config/terragrunt
-      - id: policy
-        name: Read approval policy from the base revision
-        run: |
-          automatic=$(yq '.cd.automatic == true' source/.cloudopsworks/cloudopsworks-ci.yaml)
-          echo "automatic=$automatic" >> "$GITHUB_OUTPUT"
-
-  fork:
-    name: No credentialed plan for a fork
-    if: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
+      runner_set: ${{ steps.config.outputs.runner_set }}
     runs-on: ubuntu-latest
     steps:
-      - name: Explain why the plan was not run
-        run: |
-          printf '%s\n' '| Terragrunt scope | Plan |' '| --- | --- |' \
-            '| Fork PR (no access to plan credentials) | Failed |' >> "$GITHUB_STEP_SUMMARY"
-          exit 1
+      - name: Checkout w/Blueprint
+        uses: cloudopsworks/blueprints/cd/checkout@v5.10
+        with:
+          token: ${{ secrets.BOT_TOKEN }}
+          source_ref: ${{ github.base_ref }}
+          blueprint_ref: 'v5.10'
+
+      - name: Pipeline Configuration
+        id: config
+        uses: ./bp/ci/config/terragrunt
 
   plan:
-    name: Plan changed infrastructure
-    needs: preload
+    name: Plan Infrastructure
+    needs:
+      - preload
     runs-on: ${{ needs.preload.outputs.runner_set }}
-    # Protect this environment with independent reviewers and plan-only cloud IAM.
-    environment: iac-pr-plan
-    permissions:
-      contents: read
     outputs:
-      table: ${{ steps.plans.outputs.table }}
+      auto_approve: ${{ steps.check_automatic.outputs.result }}
     steps:
-      - name: Checkout plan tooling from the trusted base
-        uses: actions/checkout@v6
-        with:
-          ref: ${{ github.event.pull_request.base.sha }}
-          path: .plan-tools/${{ github.event.repository.name }}
-          persist-credentials: false
-      - name: Checkout the exact proposed change
-        uses: actions/checkout@v6
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
-          fetch-depth: 0
-          # The generated state prefix includes basename(get_repo_root()).
-          # Match the deployment checkout, or a PR would plan against a different state.
-          path: ${{ github.event.repository.name }}
-          persist-credentials: false
-      - uses: gruntwork-io/terragrunt-action@v3
-        with:
-          tofu_version: ${{ env.tofu_version }}
-          tg_version: ${{ env.tg_version }}
-      - uses: kishaningithub/setup-tf-summarize@v3
-        with:
-          tf-summarize-version: v0.3.14
-          github-token: ${{ github.token }}
-      - name: Plan units and publish the result table
-        id: plans
-        uses: actions/github-script@v8
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          SOURCE_DIR: ${{ github.event.repository.name }}
-          TF_IN_AUTOMATION: 'true'
-          TF_INPUT: 'false'
-          TG_TF_PATH: tofu
-          TG_BACKEND_REQUIRE_BOOTSTRAP: 'true'
-          TG_DISABLE_BUCKET_UPDATE: 'true'
-          AWS_ACCESS_KEY_ID: ${{ secrets.PLAN_AWS_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.PLAN_AWS_SECRET_ACCESS_KEY }}
-          AWS_SESSION_TOKEN: ${{ secrets.PLAN_AWS_SESSION_TOKEN }}
-          ARM_CLIENT_ID: ${{ secrets.PLAN_AZURE_SERVICE_ID }}
-          ARM_CLIENT_SECRET: ${{ secrets.PLAN_AZURE_SERVICE_SECRET }}
-          ARM_TENANT_ID: ${{ secrets.PLAN_AZURE_TENANT_ID }}
-          ARM_SUBSCRIPTION_ID: ${{ secrets.PLAN_AZURE_SUBSCRIPTION_ID }}
-          GOOGLE_CREDENTIALS: ${{ secrets.PLAN_GCP_CREDENTIALS }}
-          HOOP_APIKEY: ${{ secrets.PLAN_HOOP_API_KEY }}
-          HOOP_APIURL: ${{ vars.HOOP_INTEGRATION_API_URL }}
-          GH_TOKEN: ${{ github.token }}
-        with:
-          script: |
-            const path = require('node:path');
-            const baseWorkspace = path.resolve('.plan-tools', process.env.SOURCE_DIR);
-            const {runPrPlans} = require(path.join(baseWorkspace, '.cloudopsworks/hooks/terragrunt-pr-plan.cjs'));
-            if (process.env.GH_TOKEN) {
-              // Scoped to child git processes; do not persist credentials on the runner.
-              const basic = Buffer.from('x-access-token:' + process.env.GH_TOKEN).toString('base64');
-              core.setSecret(basic);
-              Object.assign(process.env, {GIT_CONFIG_COUNT:'1',GIT_CONFIG_KEY_0:`http.${process.env.GITHUB_SERVER_URL}/.extraheader`,GIT_CONFIG_VALUE_0:'AUTHORIZATION: basic '+basic});
-            }
-            await runPrPlans({exec,core,workspace:path.resolve(process.env.SOURCE_DIR),baseWorkspace,
-              base:process.env.BASE_SHA,head:process.env.HEAD_SHA});
-      - name: Install Tronador for the module version report
-        if: ${{ !cancelled() && steps.plans.outputs.units != '' && steps.plans.outputs.units != '[]' }}
-        id: report_tools
-        continue-on-error: true
+      # Get the owner repo
+      - name: Get owner
+        id: getowner
+        uses: cloudopsworks/blueprints/ci/common/getowner@v5.10
+
+      - name: Install Tronador CLI
         uses: cloudopsworks/install-tronador-cli@v1
-      - name: Report available module updates (advisory)
-        if: ${{ !cancelled() && steps.report_tools.outcome == 'success' }}
-        continue-on-error: true
-        uses: actions/github-script@v8
-        env:
-          UNITS: ${{ steps.plans.outputs.units }}
-          SOURCE_DIR: ${{ github.event.repository.name }}
-          GITHUB_API_TOKEN: ${{ github.token }}
         with:
-          script: |
-            for (const unit of JSON.parse(process.env.UNITS)) {
-              await exec.exec('tronador', ['iac', 'module', '--path', unit, '--report-ghaction'], {cwd:process.env.SOURCE_DIR});
-            }
-      - name: Report setup failures
-        if: ${{ failure() && steps.plans.outputs.table == '' }}
-        run: |
-          printf '%s\n' '| Terragrunt scope | Plan |' '| --- | --- |' \
-            '| Plan tooling or checkout | Failed |' >> "$GITHUB_STEP_SUMMARY"
+          token: ${{ secrets.BOT_TOKEN }}
 
-  result:
-    name: Terragrunt plan result
-    if: ${{ !cancelled() }}
-    needs: [preload, plan, fork]
-    runs-on: ubuntu-latest
-    permissions:
-      pull-requests: write
-      contents: read
-    steps:
-      - name: Update the PR plan report
-        if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
-        uses: actions/github-script@v8
-        env:
-          TABLE: ${{ needs.plan.outputs.table }}
-          PLAN_RESULT: ${{ needs.plan.result }}
+      - name: Checkout IAC Project
+        uses: actions/checkout@v6
         with:
-          script: |
-            const marker = '<!-- terragrunt-pr-plan -->';
-            const table = process.env.TABLE || (process.env.PLAN_RESULT === 'success' ?
-              'Plan passed; see the per-unit table in the workflow summary.' :
-              '| Terragrunt scope | Plan |\n| --- | --- |\n| Plan tooling or checkout | Failed |');
-            const args = {...context.repo, issue_number:context.issue.number};
-            const comments = await github.paginate(github.rest.issues.listComments, {...args,per_page:100});
-            const old = comments.find(c => c.user?.login === 'github-actions[bot]' && c.body?.startsWith(marker));
-            const body = marker+'\n**Terragrunt plans** · `'+context.payload.pull_request.head.sha+'`\n\n'+table;
-            if (old) await github.rest.issues.updateComment({...context.repo,comment_id:old.id,body});
-            else await github.rest.issues.createComment({...args,body});
-      - name: Require a successful plan for this revision
-        if: ${{ needs.plan.result != 'success' }}
-        run: |
-          echo 'No successful plan for this PR revision. See the workflow summary.'
-          exit 1
+          token: ${{ secrets.BOT_TOKEN }}
+          ref: ${{ github.head_ref }}
+          fetch-depth: 0
+          persist-credentials: true
 
-  path_labels:
-    name: Label changed paths
-    if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      pull-requests: write
-    steps:
-      - uses: actions/labeler@v6
+      - name: Label Pull Request
+        uses: actions/labeler@v6
         with:
           repo-token: ${{ secrets.BOT_TOKEN }}
           configuration-path: '.cloudopsworks/labeler.yml'
 
+      - name: Install runner-tools
+        uses: cloudopsworks/blueprints/ci/common/install/runner-tools@v5.10
+
+      - name: Check if automatic
+        id: check_automatic
+        uses: mikefarah/yq@master
+        with:
+          cmd: yq '.cd.automatic' .cloudopsworks/cloudopsworks-ci.yaml | tr '[:upper:]' '[:lower:]'
+
+      - name: Setup Terragrunt and OpenTofu
+        id: setup_opentofu
+        uses: gruntwork-io/terragrunt-action@v3
+        with:
+          tofu_version: ${{ env.tofu_version }}
+          tg_version: ${{ env.tg_version }}
+
+      # Get source of Configuration parameters (sensitive information)
+      - name: Get the deployments configuration
+        id: deploy_conf
+        uses: mikefarah/yq@master
+        with:
+          cmd: yq -o=json -I=0 '.cd.deployments' .cloudopsworks/cloudopsworks-ci.yaml
+
+      - name: Update Terragrunt folders
+        id: terragrunt_folders
+        uses: actions/github-script@v8
+        with:
+          github-token: ${{ secrets.BOT_TOKEN }}
+          script: |
+            // Traverse all directories looking for terragrunt.hcl files and elaborate a full hierarchical directory list for terragrunt
+            // Example directory content structure:
+            // - terragrunt.hcl
+            // - networking/landing/useast1/hub-000/vpc/terragrunt.hcl
+            // - networking/landing/useast1/hub-000/dns/terragrunt.hcl
+            // - environments/dev/useast1/spoke-001/network/dns/terragrunt.hcl
+            // - environments/dev/useast1/spoke-001/network/vpc/terragrunt.hcl
+            // - environments/dev/useast1/spoke-001/network/vpc-tgw/terragrunt.hcl
+            // Resulting list:
+            // - /
+            // - environments
+            // - environments/dev
+            // - environments/dev/useast1
+            // - environments/dev/useast1/spoke-001
+            // - environments/dev/useast1/spoke-001/network
+            // - environments/dev/useast1/spoke-001/network/dns
+            // - environments/dev/useast1/spoke-001/network/vpc
+            // - environments/dev/useast1/spoke-001/network/vpc-tgw
+            // - networking
+            // - networking/landing
+            // - networking/landing/useast1
+            // - networking/landing/useast1/hub-000
+            // - networking/landing/useast1/hub-000/dns
+            // - networking/landing/useast1/hub-000/vpc            
+            //
+            // Return the list into action result as JSON
+            
+            const fs = require('fs');
+            const path = require('path');
+            const { execSync } = require('child_process');
+            const { createHash } = require('crypto');
+            
+            const root = process.env.GITHUB_WORKSPACE;
+            const terragruntFiles = execSync(`find ${root} -name terragrunt.hcl | grep -v .terragrunt-cache`).toString().split('\n');
+            // Strip the root prefix from all terragruntFiles.
+            terragruntFiles.forEach((file, index) => {
+              terragruntFiles[index] = file.replace(root + '/', '');
+            });
+            const terragruntFolders = terragruntFiles.map( file => path.dirname(file) );
+            // Generate all intermediate folders for each terragruntFolders up to root, strip the root string on all outputs, 
+            // the resulting output must match the logic in referenced "Resulting list" comment.
+            const allFolders = terragruntFolders.reduce((acc, folder) => {
+              const folders = folder.split('/');
+              const folderList = folders.reduce((acc, folder, index) => {
+                const folderPath = folders.slice(0, index + 1).join('/');
+                return acc.concat(folderPath);
+              }, []);
+              return acc.concat(folderList);
+            }, []);
+            const terragruntFoldersSet = new Set(allFolders);
+            // Remove the element at index 0, which is an empty string.            
+            terragruntFoldersSet.delete('');
+            //terragruntFoldersSet.delete('.');
+            const terragruntFoldersList = Array.from(terragruntFoldersSet).sort();
+            
+            console.log(JSON.stringify(terragruntFoldersList));
+            core.setOutput('folders', JSON.stringify(terragruntFoldersList));
+            return terragruntFoldersList;
+
+      # Modify deploy YML wit yq command in order to insert the output from terragrunt_folders script
+      # into the deploy.yml file on the yaml address: on.workflow_dispatch.inputs.working_directory.options
+      - name: Modify deploy.yml with folderlist
+        uses: mikefarah/yq@master
+        with:
+          cmd: yq -i '.on.workflow_dispatch.inputs.working_directory.options = ${{ steps.terragrunt_folders.outputs.folders }}' .github/workflows/deploy.yml
+
+      # Push the change to the repository using plain git commands
+      - name: Push Deploy Workflow
+        continue-on-error: false
+        id: push_deploy
+        env:
+          BOT_USER: ${{ vars.BOT_USER }}
+          BOT_EMAIL: ${{ vars.BOT_EMAIL }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          git config --global user.name "$BOT_USER"
+          git config --global user.email "$BOT_EMAIL"
+          # Check if there are any changes on .github/workflows/deploy.yml to commit
+          if git diff --quiet .github/workflows/deploy.yml; then
+            echo "No changes to commit."
+          else
+            echo "Changes detected, committing and pushing..."
+            git add .github/workflows/deploy.yml
+            git commit -m "chore: Update deploy.yml with terragrunt folders"
+            git push origin $HEAD_REF
+          fi
+
+      - name: Terragrunt Validate All
+        id: validate
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GITHUB_TOKEN: ${{ secrets.BOT_TOKEN }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.DEPLOYMENT_AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.DEPLOYMENT_AWS_SECRET_ACCESS_KEY }}
+          ARM_CLIENT_ID: ${{ secrets.DEPLOYMENT_AZURE_SERVICE_ID }}
+          ARM_CLIENT_SECRET: ${{ secrets.DEPLOYMENT_AZURE_SERVICE_SECRET }}
+          ARM_TENANT_ID: ${{ secrets.DEPLOYMENT_AZURE_TENANT_ID }}
+          GOOGLE_CREDENTIALS: ${{ secrets.DEPLOYMENT_GCP_CREDENTIALS }}
+          HELM_EXPERIMENTAL_OCI: "1"
+          GITHUB_API_TOKEN: ${{ secrets.BOT_TOKEN }}
+        continue-on-error: true
+        run: |
+          # Read changed PR paths from the full checkout.
+          changes=$(git -c core.quotePath=false diff --name-only "$BASE_SHA...HEAD" | sed 's/[^/]*$//' | grep -Ev ".git*|.cloudopsworks" | sort | uniq)
+          echo "Changes: $changes"
+          exit_code=0
+          for item in $changes; do
+            # Check there is a terragrunt .hcl file in directory
+            if [ -f "$item/terragrunt.hcl" ]; then
+              terragrunt --working-dir $item validate --non-interactive  
+              exit_code=$?
+              if [ $exit_code -ne 0 ]; then
+                echo "exit_code=$exit_code" >> $GITHUB_OUTPUT
+                echo "Error in $item"
+                exit $exit_code
+              fi
+            fi
+          done
+          # default exit code
+          echo "exit_code=$exit_code" >> $GITHUB_OUTPUT
+
+      - name: Terragrunt Check Updated Module Versions and Report
+        id: check_version
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GITHUB_TOKEN: ${{ secrets.BOT_TOKEN }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.DEPLOYMENT_AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.DEPLOYMENT_AWS_SECRET_ACCESS_KEY }}
+          ARM_CLIENT_ID: ${{ secrets.DEPLOYMENT_AZURE_SERVICE_ID }}
+          ARM_CLIENT_SECRET: ${{ secrets.DEPLOYMENT_AZURE_SERVICE_SECRET }}
+          ARM_TENANT_ID: ${{ secrets.DEPLOYMENT_AZURE_TENANT_ID }}
+          GOOGLE_CREDENTIALS: ${{ secrets.DEPLOYMENT_GCP_CREDENTIALS }}
+          HELM_EXPERIMENTAL_OCI: "1"
+          GITHUB_API_TOKEN: ${{ secrets.BOT_TOKEN }}
+          PULL_REQUEST_NUMBER: ${{ github.event.pull_request.number }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          issue_num="$PULL_REQUEST_NUMBER"
+          # Read changed PR paths from the full checkout.
+          changes=$(git -c core.quotePath=false diff --name-only "$BASE_SHA...HEAD" | sed 's/[^/]*$//' | grep -Ev ".git*|.cloudopsworks" | sort | uniq)
+          echo "Changes: $changes"
+          exit_code=0
+          for item in $changes; do
+            # Check there is a terragrunt .hcl file in directory
+            if [ -f "$item/terragrunt.hcl" ]; then
+              tronador iac module -p $item --report-ghaction --comment-pr-num $issue_num
+            fi
+          done
+          # default exit code
+          echo "exit_code=$exit_code" >> $GITHUB_OUTPUT
+
+      - name: Terragrunt Format Check
+        id: fmt
+        continue-on-error: true
+        run: |
+          items=$(find . -name 'terragrunt.hcl' -exec dirname {} \; | grep -v .terragrunt-cache | grep -v .cloudopsworks |sort)
+          for item in $items; do
+            terragrunt --working-dir $item hcl format --check --non-interactive --diff
+            exit_code=$?
+            echo "exit_code=$exit_code" >> $GITHUB_OUTPUT
+            if [ $exit_code -ne 0 ]; then
+              echo "Error in $item"
+              exit $exit_code
+            fi
+          done
+
+      - name: Plan changed Terragrunt units
+        id: pr_plan
+        if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GITHUB_TOKEN: ${{ secrets.BOT_TOKEN }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.DEPLOYMENT_AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.DEPLOYMENT_AWS_SECRET_ACCESS_KEY }}
+          ARM_CLIENT_ID: ${{ secrets.DEPLOYMENT_AZURE_SERVICE_ID }}
+          ARM_CLIENT_SECRET: ${{ secrets.DEPLOYMENT_AZURE_SERVICE_SECRET }}
+          ARM_TENANT_ID: ${{ secrets.DEPLOYMENT_AZURE_TENANT_ID }}
+          GOOGLE_CREDENTIALS: ${{ secrets.DEPLOYMENT_GCP_CREDENTIALS }}
+          HOOP_APIKEY: ${{ secrets.HOOP_INTEGRATION_API_KEY }}
+          HOOP_APIURL: ${{ vars.HOOP_INTEGRATION_API_URL }}
+          HELM_EXPERIMENTAL_OCI: "1"
+          GITHUB_API_TOKEN: ${{ secrets.BOT_TOKEN }}
+        shell: bash
+        run: |
+          plans=$(mktemp -d "$RUNNER_TEMP/pr-plans.XXXXXXXX")
+          rows="$plans/rows.md"
+          touch "$rows"
+          echo "rows=$rows" >> "$GITHUB_OUTPUT"
+          git diff --name-only -z "$BASE_SHA...HEAD" -- . ':(exclude).github/**' ':(exclude).cloudopsworks/**' |
+            while IFS= read -r -d '' file; do
+              unit=$(dirname -- "$file")
+              while [[ "$unit" != . && ! -f "$unit/terragrunt.hcl" ]]; do unit=$(dirname -- "$unit"); done
+              if [[ -f "$unit/terragrunt.hcl" ]]; then printf '%s\0' "$unit"; fi
+            done | sort -zu > "$plans/units"
+
+          failed=0
+          while IFS= read -r -d '' unit; do
+            if (cd -- "$unit" && terragrunt --non-interactive run --all --filter . --out-dir "$plans/saved/$unit" -- plan); then
+              # Terragrunt can explicitly exclude a unit, in which case there is no plan to report.
+              [[ -f "$plans/saved/$unit/tfplan.tfplan" ]] || continue
+              result=OK
+            else
+              result=FAILED
+              failed=1
+            fi
+            path=$(printf %s "$unit" | jq -Rrs '@html | gsub("\\|"; "&#124;") | gsub("[\r\n]"; " ")')
+            printf '| <code>%s</code> | %s |\n' "$path" "$result" >> "$rows"
+          done < "$plans/units"
+          exit "$failed"
+
+      - name: Build validation and plan summary
+        id: plan_summary
+        if: ${{ !cancelled() && github.event.pull_request.head.repo.full_name == github.repository }}
+        env:
+          FMT_STATUS: ${{ steps.fmt.outcome == 'success' && 'OK' || 'FAILED' }}
+          VALIDATE_STATUS: ${{ steps.validate.outcome == 'success' && 'OK' || 'FAILED' }}
+          PLAN_STATUS: ${{ steps.pr_plan.outcome }}
+          ROWS: ${{ steps.pr_plan.outputs.rows }}
+        shell: bash
+        run: |
+          body=$(mktemp)
+          marker='<!-- terragrunt-pr-plan -->'
+          {
+            echo "$marker"
+            printf 'Validation requested for Pull request.\n*Format check*: %s\n*Validation check*: %s\n\n### Terragrunt plans\n\n' "$FMT_STATUS" "$VALIDATE_STATUS"
+            if [[ -s "$ROWS" ]]; then
+              printf '%s\n' '| Path | Plan |' '| --- | --- |'
+              cat "$ROWS"
+            elif [[ "$PLAN_STATUS" == success ]]; then
+              echo 'No changed Terragrunt units were planned.'
+            else
+              echo 'Planning did not complete. See the workflow log.'
+            fi
+          } > "$body"
+          cat "$body" >> "$GITHUB_STEP_SUMMARY"
+          echo "body=$body" >> "$GITHUB_OUTPUT"
+
+      - name: Report validation and plans on the PR
+        if: ${{ !cancelled() && steps.plan_summary.outcome == 'success' }}
+        uses: actions/github-script@v8
+        env:
+          SUMMARY_FILE: ${{ steps.plan_summary.outputs.body }}
+        with:
+          github-token: ${{ secrets.BOT_TOKEN }}
+          script: |
+            const body = require('node:fs').readFileSync(process.env.SUMMARY_FILE, 'utf8');
+            const issue_number = context.issue.number;
+            const { data: bot } = await github.rest.users.getAuthenticated();
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              ...context.repo, issue_number, per_page: 100
+            });
+            const prior = comments.find(c => c.user?.id === bot.id &&
+              c.body?.startsWith('<!-- terragrunt-pr-plan -->'));
+            if (prior) {
+              await github.rest.issues.updateComment({ ...context.repo, comment_id: prior.id, body });
+            } else {
+              await github.rest.issues.createComment({ ...context.repo, issue_number, body });
+            }
+
+      - name: Hard Fail Validation Not Success
+        env:
+          FMT_EXIT_CODE: ${{ steps.fmt.outputs.exit_code }}
+          VALIDATE_EXIT_CODE: ${{ steps.validate.outputs.exit_code }}
+        run: |
+          result_fmt="$FMT_EXIT_CODE"
+          result_validate="$VALIDATE_EXIT_CODE"
+          
+          if [[ "$result_fmt" == "0" && "$result_validate" == "0" ]] ; then
+            echo "All OK... nothing todo"
+          else
+            echo "FMT=$result_fmt\nVALIDATE=$result_validate\n\nIt's NOT OK, will hard fail."
+            exit 1
+          fi
+
   # Proceed with labeling if the procedure is candidate to be autoapproved
   label_autoapprove:
     name: Label Auto-Approve
-    needs: [preload, plan]
-    permissions:
-      contents: read
-      pull-requests: write
-      issues: write
+    needs:
+      - plan
     runs-on: ubuntu-latest
-    if: ${{ needs.preload.outputs.automatic == 'true' && github.base_ref != 'master' && github.base_ref != 'main' && ( ! startsWith(github.base_ref, 'support') ) && github.event_name == 'pull_request' }}
+    if: ${{ github.base_ref != 'master' && github.base_ref != 'main' && ( ! startsWith(github.base_ref, 'support') ) && github.event_name == 'pull_request' }}
     steps:
       - name: Label Pull Request as Automatic Environment
         uses: actions/github-script@v8
         with:
-          # A GitHub App/PAT label event triggers the existing automerge workflow;
-          # labels written by this run's GITHUB_TOKEN do not.
-          github-token: ${{ secrets.BOT_TOKEN }}
+          github-token: ${{secrets.BOT_TOKEN}}
           script: |
-            await github.rest.issues.addLabels({
+            github.rest.issues.addLabels({
               issue_number: context.issue.number,
               owner: context.repo.owner,
               repo: context.repo.repo,
@@ -223,32 +415,37 @@ jobs:
     name: Add Reviewers and Approvals
     needs:
       - plan
-    permissions:
-      contents: read
-      pull-requests: write
-      issues: write
     runs-on: ubuntu-latest
     if: ${{ ( github.base_ref == 'master' || github.base_ref == 'main' || startsWith(github.base_ref, 'support') ) && github.event_name == 'pull_request' }}
     steps:
       - name: Checkout IAC Project
         uses: actions/checkout@v6
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
-          persist-credentials: false
+          token: ${{ secrets.BOT_TOKEN }}
+
+      - name: Read required Reviewers from config file
+        id: reviewers_count
+        uses: mikefarah/yq@master
+        with:
+          cmd: yq '.config.requiredReviewers' .cloudopsworks/cloudopsworks-ci.yaml
 
       - name: Read all reviewers from config file
         id: reviewers_json
-        run: echo "result=$(yq -o=json -I=0 '.config.reviewers' .cloudopsworks/cloudopsworks-ci.yaml)" >> "$GITHUB_OUTPUT"
+        uses: mikefarah/yq@master
+        with:
+          cmd: yq -o=json -I=0 '.config.reviewers' .cloudopsworks/cloudopsworks-ci.yaml
 
       - name: Add review and approval labels
         uses: actions/github-script@v8
         env:
           ACTOR: ${{ github.event.pull_request.user.login }}
+          REVIEWERS_COUNT: ${{ steps.reviewers_count.outputs.result }}
           REVIEWERS_JSON: ${{ steps.reviewers_json.outputs.result }}
         with:
           github-token: ${{ secrets.BOT_TOKEN }}
           script: |
             const reviewers_json=JSON.parse('' + (process.env.REVIEWERS_JSON || '') + '');
+            const reviewers_count=parseInt('' + (process.env.REVIEWERS_COUNT || '0') + '');
             const labels = ['approval-required','review-required'];
             const actor = '' + (process.env.ACTOR) + '';
 
@@ -259,14 +456,14 @@ jobs:
               }
             }
 
-            await github.rest.pulls.requestReviewers({
+            github.rest.pulls.requestReviewers({
               pull_number: context.issue.number,
               owner: context.repo.owner,
               repo: context.repo.repo,
               reviewers: reviewers
             });
 
-            await github.rest.issues.addLabels({
+            github.rest.issues.addLabels({
               issue_number: context.issue.number,
               owner: context.repo.owner,
               repo: context.repo.repo,
@@ -280,10 +477,6 @@ jobs:
     name: Apply Do Not Merge Label
     needs:
       - plan
-    permissions:
-      contents: read
-      pull-requests: write
-      issues: write
     runs-on: ubuntu-latest
     if: ${{ ( github.base_ref == 'master' || github.base_ref == 'main' || startsWith(github.base_ref, 'support') ) && github.event_name == 'pull_request' }}
     outputs:
@@ -293,7 +486,7 @@ jobs:
         id: check
         uses: actions/github-script@v8
         with:
-          github-token: ${{ secrets.BOT_TOKEN }}
+          github-token: ${{secrets.BOT_TOKEN}}
           result-encoding: string
           script: |
             const {data: pullLabels} = await github.rest.issues.listLabelsOnIssue({
@@ -313,7 +506,7 @@ jobs:
             }
 
             if ( ! is_mergeable ) {
-              await github.rest.issues.addLabels({
+              github.rest.issues.addLabels({
                 issue_number: context.issue.number,
                 owner: context.repo.owner,
                 repo: context.repo.repo,

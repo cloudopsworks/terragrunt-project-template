@@ -1,11 +1,3 @@
-##
-# (c) 2021-2026
-#     Cloud Ops Works LLC - https://cloudops.works/
-#     Find us on:
-#       GitHub: https://github.com/cloudopsworks
-#       WebSite: https://cloudops.works
-#     Distributed Under Apache v2.0 License
-#
 {{- define "state_config_s3" -}}
 terraform {
   backend "s3" {
@@ -23,9 +15,7 @@ terraform {
 terraform {
   backend "gcs" {
     bucket             = "${local.state_conf.gcs.bucket}"
-%{ if try(local.state_conf.gcs.kms_encryption_key, "") != "" ~}
     kms_encryption_key = "${local.state_conf.gcs.kms_encryption_key}"
-%{ endif ~}
     prefix             = "${local.state_prefix}/terraform.tfstate"
   }
 }

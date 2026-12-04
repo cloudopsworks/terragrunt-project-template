@@ -7,456 +7,298 @@
 #     Distributed Under Apache v2.0 License
 #
 name: Terragrunt Project Deploy
-run-name: ${{ inputs.action }} · ${{ inputs.environment }} · ${{ inputs.working_directory }}
 on:
   workflow_dispatch:
     inputs:
       action:
         type: string
-        description: Terragrunt operation and arguments (e.g. plan -target=module.api, or import ADDRESS ID)
+        description: 'The action to perfotm: plan/apply/destroy/force-unlock/import'
         required: true
-        default: plan
+        default: 'apply'
       environment:
         type: environment
-        description: Configured target environment (plans use its separate read-only -plan environment)
+        description: 'The environment to deploy'
         required: true
       working_directory:
-        type: string
-        description: Authorized repository-relative directory (for example, environments/dev)
+        type: choice
+        description: 'The working directory to use'
         required: true
-
-# Root and nested scopes can contain the same state. Serialize manual operations.
+        default: '.'
+        options:
+          - .
 concurrency:
-  group: iac-mutation-${{ github.repository }}
+  group: plan-deploy-${{ github.repository }}-${{ inputs.working_directory }}
   cancel-in-progress: false
 permissions:
-  contents: read
+  contents: write
+  packages: write
+  statuses: write
+  pull-requests: write
+  issues: write
+  checks: write
 env:
-  tofu_version: 1.11.4
-  tg_version: 0.99.4
-  TF_IN_AUTOMATION: 'true'
+  tofu_version: 1.11.14
+  tg_version: 1.1.2
 jobs:
   preload:
-    name: Validate Deployment Request
+    name: Preload Configuration
+    outputs:
+      runner_set: ${{ steps.local_runner_set.outputs.result == '' && steps.runner_set.outputs.result || steps.local_runner_set.outputs.result }}
+    #if: ${{ startsWith(github.ref,'refs/heads/release/') || startsWith(github.ref,'refs/heads/develop') || startsWith(github.ref,'refs/heads/support/') || startsWith(github.ref,'refs/tags/v') }}
     runs-on: ubuntu-latest
-    outputs:
-      runner_set: ${{ steps.request.outputs.runner_set }}
-      operation: ${{ steps.request.outputs.operation }}
-      arguments: ${{ steps.request.outputs.arguments }}
-      scope: ${{ steps.request.outputs.scope }}
-      target: ${{ steps.request.outputs.target }}
     steps:
-      - name: Require the current default branch commit
-        uses: actions/github-script@v8
-        with:
-          script: |
-            const branch = context.payload.repository.default_branch;
-            if (context.ref !== `refs/heads/${branch}`) {
-              throw new Error('Infrastructure workflows must run from the default branch.');
-            }
-            const {data} = await github.rest.repos.getBranch({...context.repo, branch});
-            if (!data.protected || data.commit.sha !== context.sha) {
-              throw new Error('Dispatch from the current commit of a protected default branch.');
-            }
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - uses: cloudopsworks/blueprints/ci/common/install/runner-tools@v5.10
-      - name: Validate environment, scope and operation arguments
-        id: request
-        uses: actions/github-script@v8
-        env:
-          IAC_OPERATION: ${{ inputs.action }}
-          IAC_TARGET: ${{ inputs.environment }}
-          IAC_SCOPE: ${{ inputs.working_directory }}
-        with:
-          script: |
-            const fs = require('node:fs');
-            const path = require('node:path');
-            const {
-              GITHUB_WORKSPACE, IAC_OPERATION: action, IAC_TARGET: target, IAC_SCOPE: scope,
-            } = process.env;
-            const {parseDispatch} = require('./.cloudopsworks/hooks/terragrunt-dispatch.cjs');
-            const {operation, args} = parseDispatch(action);
-            if (['apply', 'destroy'].includes(operation) && context.payload.repository.private !== true) {
-              throw new Error('Saved plan binaries may contain secrets. Refusing to publish them in a public repository.');
-            }
-            if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,59}$/u.test(target) || target.toLowerCase().endsWith('-plan')) {
-              throw new Error('Invalid target: select a deployment environment, not a plan environment.');
-            }
-            const validScope = dir => dir === '.' || (typeof dir === 'string' &&
-              /^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)*$/u.test(dir) &&
-              dir.split('/')[0] !== 'sample');
-            if (!validScope(scope)) throw new Error('Invalid working directory.');
-            async function readYaml(expression, file) {
-              if (!fs.lstatSync(file, {throwIfNoEntry: false})?.isFile()) return null;
-              const {stdout} = await exec.getExecOutput('yq', ['-o=json', '-I=0', expression, file], {silent: true});
-              return JSON.parse(stdout);
-            }
-            const deployments = await readYaml('.cd.deployments', '.cloudopsworks/cloudopsworks-ci.yaml');
-            const targets = Object.values(deployments ?? {}).filter(config => config?.env === target);
-            if (targets.length === 0) {
-              throw new Error('The requested environment must be declared in .cd.deployments.');
-            }
-            const roots = targets.flatMap(config => {
-              const configured = config.scopes === undefined ? [`environments/${target}`] : config.scopes;
-              if (!Array.isArray(configured) || !configured.every(validScope)) throw new Error('Invalid deployment scopes.');
-              return configured;
-            });
-            if (!roots.some(root => root === '.' || scope === root || scope.startsWith(`${root}/`))) {
-              throw new Error('The requested working directory is not authorized for this environment.');
-            }
-            const workspace = fs.realpathSync(GITHUB_WORKSPACE);
-            const directory = path.resolve(workspace, scope);
-            if (!fs.statSync(directory).isDirectory() || fs.realpathSync(directory) !== directory) {
-              throw new Error('The working directory must be a real in-repository directory.');
-            }
-            if (operation === 'custom') {
-              const unitConfig = path.join(directory, 'terragrunt.hcl');
-              if (!fs.lstatSync(unitConfig, {throwIfNoEntry: false})?.isFile()) {
-                throw new Error('Custom operations require a working directory with a terragrunt.hcl file.');
-              }
-              await exec.exec('git', ['ls-files', '--error-unmatch', '--', unitConfig], {silent: true});
-            }
-            const runnerSet = await readYaml('.runner_set', path.join(directory, 'inputs.yaml')) ||
-              await readYaml('.runner_set', 'global-inputs.yaml') || 'ubuntu-latest';
-            core.setOutput('runner_set', runnerSet);
-            core.setOutput('scope', scope);
-            core.setOutput('target', target);
-            core.setOutput('operation', operation);
-            core.setOutput('arguments', JSON.stringify(args));
-            const escape = value => String(value).replace(/[&<>]/g, c => ({'&':'&amp;', '<':'&lt;', '>':'&gt;'})[c]);
-            const rows = [['Operation', operation], ['Target', target], ['Directory', scope], ['Commit', context.sha]];
-            if (args.length) rows.push(['Arguments (argv)', JSON.stringify(args)]);
-            await core.summary.addHeading('Deployment request').addTable(
-              rows.map(([key, value]) => [key, '<code>'+escape(value)+'</code>'])
-            ).write();
-
-  plan:
-    name: Plan Infrastructure (read-only)
-    needs: preload
-    if: ${{ contains(fromJSON('["plan", "apply", "destroy"]'), needs.preload.outputs.operation) }}
-    runs-on: ${{ needs.preload.outputs.runner_set }}
-    environment:
-      name: ${{ format('{0}-plan', needs.preload.outputs.target) }}
-    outputs:
-      manifest: ${{ steps.plan.outputs.manifest }}
-      artifact: ${{ steps.plan.outputs.artifact }}
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - uses: cloudopsworks/blueprints/ci/common/install/runner-tools@v5.10
-      - uses: gruntwork-io/terragrunt-action@v3
-        with:
-          tofu_version: ${{ env.tofu_version }}
-          tg_version: ${{ env.tg_version }}
-      - uses: kishaningithub/setup-tf-summarize@v3
-        with:
-          github-token: ${{ github.token }}
-          tf-summarize-version: v0.3.14
-      - uses: cloudopsworks/install-tronador-cli@v1
-        id: report_tools
-        continue-on-error: true
-      - name: Report IaC module versions
-        if: ${{ steps.report_tools.outcome == 'success' }}
-        continue-on-error: true
-        uses: actions/github-script@v8
-        env:
-          GH_TOKEN: ${{ secrets.BOT_TOKEN }}
-          GITHUB_API_TOKEN: ${{ secrets.BOT_TOKEN }}
-          IAC_SCOPE: ${{ needs.preload.outputs.scope }}
-        with:
-          script: |
-            await exec.exec('tronador', ['iac', 'module', '-p', process.env.IAC_SCOPE, '--report-ghaction']);
-      - name: Create saved plans and publish the redacted review summary
-        id: plan
-        uses: actions/github-script@v8
-        env:
-          IAC_OPERATION: ${{ needs.preload.outputs.operation }}
-          IAC_ARGUMENTS: ${{ needs.preload.outputs.arguments }}
-          IAC_SCOPE: ${{ needs.preload.outputs.scope }}
-          IAC_TARGET: ${{ needs.preload.outputs.target }}
-          GH_TOKEN: ${{ secrets.BOT_TOKEN }}
-          AWS_ACCESS_KEY_ID: ${{ secrets.PLAN_AWS_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.PLAN_AWS_SECRET_ACCESS_KEY }}
-          AWS_SESSION_TOKEN: ${{ secrets.PLAN_AWS_SESSION_TOKEN }}
-          ARM_CLIENT_ID: ${{ secrets.PLAN_AZURE_SERVICE_ID }}
-          ARM_CLIENT_SECRET: ${{ secrets.PLAN_AZURE_SERVICE_SECRET }}
-          ARM_TENANT_ID: ${{ secrets.PLAN_AZURE_TENANT_ID }}
-          ARM_SUBSCRIPTION_ID: ${{ secrets.PLAN_AZURE_SUBSCRIPTION_ID }}
-          GOOGLE_CREDENTIALS: ${{ secrets.PLAN_GCP_CREDENTIALS }}
-          HOOP_APIKEY: ${{ secrets.PLAN_HOOP_API_KEY }}
-          HOOP_APIURL: ${{ vars.HOOP_INTEGRATION_API_URL }}
-          HELM_EXPERIMENTAL_OCI: '1'
-          TG_BACKEND_REQUIRE_BOOTSTRAP: 'true'
-          TG_DISABLE_BUCKET_UPDATE: 'true'
-        with:
-          script: |
-            const fs = require('node:fs');
-            const path = require('node:path');
-            const {createHash} = require('node:crypto');
-            const {captureSavedPlan, summarizePlan, writePlanSummary} = require('./.cloudopsworks/hooks/terragrunt-plan-summary.cjs');
-            const {IAC_OPERATION: operation, IAC_SCOPE: scope, IAC_TARGET: target, GH_TOKEN: readToken} = process.env;
-            const workspace = fs.realpathSync(process.env.GITHUB_WORKSPACE);
-            const scopeDir = path.resolve(workspace, scope);
-            const bundle = path.join(fs.realpathSync(process.env.RUNNER_TEMP), `iac-plans-${context.runId}-${process.env.GITHUB_RUN_ATTEMPT}`);
-            const {stdout: trackedPaths} = await exec.getExecOutput('git', ['ls-files', '-z'], {cwd: workspace, silent: true});
-            const tracked = new Set(trackedPaths.split('\0'));
-            if (readToken) {
-              const basic = Buffer.from(`x-access-token:${readToken}`).toString('base64');
-              core.setSecret(basic);
-              process.env.GIT_CONFIG_COUNT = '1';
-              process.env.GIT_CONFIG_KEY_0 = `http.${process.env.GITHUB_SERVER_URL}/.extraheader`;
-              process.env.GIT_CONFIG_VALUE_0 = `AUTHORIZATION: basic ${basic}`;
-            }
-            const readFlags = ['--non-interactive', '--no-color', '--backend-require-bootstrap', '--disable-bucket-update'];
-            async function discover(command) {
-              const args = ['find', '--format=json', '--dag', '--queue-construct-as', command, ...readFlags];
-              if (scope === '.') args.push('--filter', '!./sample', '--filter', '!./sample/**');
-              const {stdout, exitCode} = await exec.getExecOutput('terragrunt', args,
-                {cwd: scopeDir, silent: true, ignoreReturnCode: true});
-              if (exitCode !== 0) throw new Error('Terragrunt could not discover the selected units.');
-              const units = JSON.parse(stdout).filter(item => item.type === 'unit').map(item => item.path)
-                .filter(unit => scope !== '.' || (unit !== 'sample' && !unit.startsWith('sample/')));
-              if (units.length === 0 || new Set(units).size !== units.length) {
-                throw new Error('The selected scope did not produce a non-empty set of unique Terragrunt units.');
-              }
-              return units;
-            }
-            const planned = await discover('plan');
-            const allowed = new Set(operation === 'plan' ? planned : await discover(operation));
-            const units = planned.filter(unit => allowed.has(unit));
-            if (units.length !== allowed.size) {
-              throw new Error('An operation unit is excluded from planning; no plans can be approved.');
-            }
-            // Always start from the dependency-first plan DAG. Some Terragrunt versions
-            // already reverse "find --queue-construct-as destroy"; do not reverse it twice.
-            if (operation === 'destroy') units.reverse();
-            const rows = [];
-            const entries = [];
-            fs.mkdirSync(bundle, {mode: 0o700});
-            for (const [index, unit] of units.entries()) {
-              if (unit !== '.' && !/^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)*$/u.test(unit)) {
-                throw new Error('Terragrunt discovery returned an invalid or external unit path.');
-              }
-              const unitDir = path.resolve(scopeDir, unit);
-              const relative = path.relative(workspace, unitDir) || '.';
-              if (fs.realpathSync(unitDir) !== unitDir ||
-                  !tracked.has(path.relative(workspace, path.join(unitDir, 'terragrunt.hcl'))) ||
-                  !fs.lstatSync(path.join(unitDir, 'terragrunt.hcl'), {throwIfNoEntry: false})?.isFile()) {
-                throw new Error('A discovered unit does not resolve to a tracked directory with terragrunt.hcl.');
-              }
-              const file = `${index}.tfplan`;
-              const planFile = path.join(bundle, file);
-              let stage = 'plan';
-              try {
-                const options = ['plan', '-input=false', '-lock=false', `-out=${planFile}`];
-                if (operation === 'destroy') options.push('-destroy');
-                options.push(...JSON.parse(process.env.IAC_ARGUMENTS));
-                const code = await captureSavedPlan(unitDir, planFile, async () => (await exec.getExecOutput('terragrunt',
-                  ['run', ...readFlags, '--', ...options], {cwd: unitDir, silent: true, ignoreReturnCode: true})).exitCode);
-                if (code !== 0) throw new Error('Plan failed.');
-                stage = 'saved-plan summary';
-                const markdown = await summarizePlan({exec, unitDir, planFile});
-                rows.push({unit: relative, ok: true, markdown});
-                entries.push({unit, sha256: createHash('sha256').update(fs.readFileSync(planFile)).digest('hex')});
-              } catch {
-                rows.push({unit: relative, ok: false, markdown: 'Failed at '+stage+'.'});
-              }
-            }
-            core.summary.addHeading(`${operation} plan for ${target}`);
-            await writePlanSummary({core, rows});
-            core.setOutput('summary_written', 'true');
-            if (rows.some(row => !row.ok)) throw new Error('At least one unit could not be planned or summarized.');
-            if (operation !== 'plan') {
-              core.setOutput('manifest', JSON.stringify({sha: context.sha, scope, target, operation, entries}));
-              core.setOutput('artifact', `iac-saved-plans-${context.runId}-${process.env.GITHUB_RUN_ATTEMPT}`);
-            }
-      - name: Report failures before unit plans were available
-        if: ${{ failure() && steps.plan.outputs.summary_written != 'true' }}
+      # Get the owner repo
+      - name: Get owner
+        id: getowner
         run: |
-          printf '%s\n' '| Terragrunt scope | Plan |' '| --- | --- |' \
-            '| Checkout, tooling, or scope discovery | Failed |' >> "$GITHUB_STEP_SUMMARY"
-      - name: Upload saved plans for approval
-        if: ${{ needs.preload.outputs.operation == 'apply' || needs.preload.outputs.operation == 'destroy' }}
+          repo_owner=`echo "$GITHUB_REPOSITORY" | cut -f 1 -d "/"`
+          repo_name=`echo "$GITHUB_REPOSITORY" | cut -f 2 -d "/"`
+          echo "owner=$repo_owner" >> $GITHUB_OUTPUT
+          echo "repo_name=$repo_name" >> $GITHUB_OUTPUT
+      - uses: actions/checkout@v6
+        with:
+          token: ${{ secrets.BOT_TOKEN }}
+          fetch-depth: 0
+      - name: Validate Sync with main branch
+        run: |
+          main_branch=$(git branch -r --format "%(refname:short)" | grep origin | egrep "master|main" | sed -e 's/origin\///')
+          if [ -z "$main_branch" ]; then
+            echo "Main branch not found"
+            exit 1
+          fi
+          git fetch origin $main_branch
+          git checkout $main_branch
+          git switch -
+          commits_behind=$(git rev-list --count HEAD..$main_branch)
+          commits_ahead=$(git rev-list --count $main_branch..HEAD)
+          if [ $commits_behind -gt 0 ]; then
+            echo "Current branch is $commits_behind commits behind $main_branch"
+            exit 1
+          else
+            echo "Current branch is ahead $commits_ahead commits from $main_branch"
+          fi
+      - name: Determine if the file inputs.yaml exists on the inputs.working_directory
+        id: check_file
+        run: |
+          if [ -f "${{ inputs.working_directory }}/inputs.yaml" ]; then
+            echo "file_exists=true" >> $GITHUB_OUTPUT
+          else
+            echo "file_exists=false" >> $GITHUB_OUTPUT
+          fi
+      - name: Local runner set, get runner set from inputs.yaml located in the inputs.working_directory, only if the file exists
+        id: local_runner_set
+        if: ${{ steps.check_file.outputs.file_exists == 'true' }}
+        uses: mikefarah/yq@master
+        with:
+          cmd: yq '.runner_set // ""' ${{ inputs.working_directory }}/inputs.yaml
+      - name: Get runnerset with yq from global-inputs.yaml
+        id: runner_set
+        uses: mikefarah/yq@master
+        with:
+          cmd: yq '.runner_set // "ubuntu-latest"' ./global-inputs.yaml
+  plan:
+    name: Plan Infrastructure
+    needs:
+      - preload
+    runs-on: ${{ needs.preload.outputs.runner_set }}
+    outputs:
+      run_deploy: ${{ contains(fromJSON('["apply", "destroy"]'), inputs.action) && 'true' || 'false' }}
+    steps:
+      - name: Install runner-tools
+        uses: cloudopsworks/blueprints/ci/common/install/runner-tools@v5.10
+      # Get the owner repo
+      - name: Get owner
+        id: getowner
+        run: |
+          repo_owner=`echo "$GITHUB_REPOSITORY" | cut -f 1 -d "/"`
+          repo_name=`echo "$GITHUB_REPOSITORY" | cut -f 2 -d "/"`
+          echo "owner=$repo_owner" >> $GITHUB_OUTPUT
+          echo "repo_name=$repo_name" >> $GITHUB_OUTPUT
+      - name: Install Tronador CLI
+        uses: cloudopsworks/install-tronador-cli@v1
+        with:
+          token: ${{ secrets.BOT_TOKEN }}
+      - uses: actions/checkout@v6
+        with:
+          token: ${{ secrets.BOT_TOKEN }}
+          fetch-depth: 0
+      - name: Get the deployments configuration
+        id: deploy_conf
+        run: |
+          result=$(yq -o=json -I=0 '.cd.deployments' .cloudopsworks/cloudopsworks-ci.yaml)
+          echo "result=$result" >> $GITHUB_OUTPUT
+      - name: Setup OpenTofu
+        id: setup_opentofu
+        uses: opentofu/setup-opentofu@v2
+        with:
+          tofu_version: ${{ env.tofu_version }}
+          tofu_wrapper: false
+      - name: Setup Terragrunt v${{ env.tg_version }}
+        run: |
+          sudo wget -q -O /bin/terragrunt "https://github.com/gruntwork-io/terragrunt/releases/download/v${{ env.tg_version }}/terragrunt_linux_amd64"
+          sudo chmod +x /bin/terragrunt
+          terragrunt -v
+      - name: Terragrunt Check Updated Module Version and Report
+        id: check_version
+        env:
+          GITHUB_TOKEN: ${{ secrets.BOT_TOKEN }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.DEPLOYMENT_AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.DEPLOYMENT_AWS_SECRET_ACCESS_KEY }}
+          ARM_CLIENT_ID: ${{ secrets.DEPLOYMENT_AZURE_SERVICE_ID }}
+          ARM_CLIENT_SECRET: ${{ secrets.DEPLOYMENT_AZURE_SERVICE_SECRET }}
+          ARM_TENANT_ID: ${{ secrets.DEPLOYMENT_AZURE_TENANT_ID }}
+          GOOGLE_CREDENTIALS: ${{ secrets.DEPLOYMENT_GCP_CREDENTIALS }}
+          HOOP_APIKEY: ${{ secrets.HOOP_INTEGRATION_API_KEY }}
+          HOOP_APIURL: ${{ vars.HOOP_INTEGRATION_API_URL }}
+          HELM_EXPERIMENTAL_OCI: "1"
+          GITHUB_API_TOKEN: ${{ secrets.BOT_TOKEN }}
+        shell: bash
+        run: |
+          tronador iac module -p ${{ inputs.working_directory }} --report-ghaction
+      # Run Plan on the working directory only on apply plan or destroy actions (generate plan files)
+      - name: "Terragrunt plan: ${{ inputs.working_directory }}"
+        id: plan
+        if: ${{ contains(fromJSON('["apply", "plan", "destroy"]'), inputs.action) }}
+        #continue-on-error: ${{ steps.check_automatic.output.result != 'true' }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.BOT_TOKEN }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.DEPLOYMENT_AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.DEPLOYMENT_AWS_SECRET_ACCESS_KEY }}
+          ARM_CLIENT_ID: ${{ secrets.DEPLOYMENT_AZURE_SERVICE_ID }}
+          ARM_CLIENT_SECRET: ${{ secrets.DEPLOYMENT_AZURE_SERVICE_SECRET }}
+          ARM_TENANT_ID: ${{ secrets.DEPLOYMENT_AZURE_TENANT_ID }}
+          GOOGLE_CREDENTIALS: ${{ secrets.DEPLOYMENT_GCP_CREDENTIALS }}
+          HOOP_APIKEY: ${{ secrets.HOOP_INTEGRATION_API_KEY }}
+          HOOP_APIURL: ${{ vars.HOOP_INTEGRATION_API_URL }}
+          HELM_EXPERIMENTAL_OCI: "1"
+          GITHUB_API_TOKEN: ${{ secrets.BOT_TOKEN }}
+        working-directory: ${{ inputs.working_directory }}
+        run: |
+          json_dir=$(mktemp -d "$RUNNER_TEMP/plan-json.XXXXXXXX")
+          echo "json_dir=$json_dir" >> "$GITHUB_OUTPUT"
+          terragrunt --non-interactive run --all --out-dir "$PWD/.tfplans" \
+            --json-out-dir "$json_dir" -- plan ${{ inputs.action == 'destroy' && '-destroy' || '' }}
+          exit_code=$?
+          echo "exit_code=$exit_code" >> $GITHUB_OUTPUT
+          exit $exit_code
+      - name: Terraform Plan prettifier
+        if: ${{ !cancelled() && steps.plan.outputs.json_dir != '' }}
+        continue-on-error: true
+        uses: kishaningithub/setup-tf-summarize@v3
+        with:
+          github-token: ${{ secrets.BOT_TOKEN }}
+          tf-summarize-version: v0.3.20
+      - name: Summarize saved plans by directory
+        if: ${{ !cancelled() && steps.plan.outputs.json_dir != '' }}
+        env:
+          PLAN_JSON: ${{ steps.plan.outputs.json_dir }}
+          PLAN_STATUS: ${{ steps.plan.outcome }}
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+        shell: bash
+        run: |
+          shopt -s globstar nullglob dotglob
+          plans=("$PLAN_JSON"/**/tfplan.json)
+          {
+            echo '## Terragrunt plan summary'
+            if [[ "$PLAN_STATUS" != success ]]; then
+              echo 'Planning failed. Only completed plans are shown below.'
+            fi
+            if (( ${#plans[@]} == 0 )); then echo 'No saved unit plans to summarize.'; fi
+            for plan in "${plans[@]}"; do
+              path=${plan#"$PLAN_JSON"/}
+              path=${path%tfplan.json}
+              directory="${WORKING_DIRECTORY%/}/${path%/}"
+              printf '\n### <code>%s</code>\n\n' "$(printf %s "${directory%/}" | jq -Rrs '@html | gsub("[\r\n]"; " ")')"
+              tf-summarize -md "$plan" || echo 'Summary unavailable; see the workflow log.'
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+      # Run terragrunt action with the action specified in inputs.action
+      - name: "Terragrunt Custom action: ${{ inputs.action }} - ${{ inputs.working_directory }}"
+        id: run_action
+        if: ${{ ! contains(fromJSON('["apply", "plan", "destroy"]'), inputs.action) }}
+        #continue-on-error: ${{ steps.check_automatic.output.result != 'true' }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.BOT_TOKEN }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.DEPLOYMENT_AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.DEPLOYMENT_AWS_SECRET_ACCESS_KEY }}
+          ARM_CLIENT_ID: ${{ secrets.DEPLOYMENT_AZURE_SERVICE_ID }}
+          ARM_CLIENT_SECRET: ${{ secrets.DEPLOYMENT_AZURE_SERVICE_SECRET }}
+          ARM_TENANT_ID: ${{ secrets.DEPLOYMENT_AZURE_TENANT_ID }}
+          GOOGLE_CREDENTIALS: ${{ secrets.DEPLOYMENT_GCP_CREDENTIALS }}
+          HOOP_APIKEY: ${{ secrets.HOOP_INTEGRATION_API_KEY }}
+          HOOP_APIURL: ${{ vars.HOOP_INTEGRATION_API_URL }}
+          HELM_EXPERIMENTAL_OCI: "1"
+          GITHUB_API_TOKEN: ${{ secrets.BOT_TOKEN }}
+        working-directory: ${{ inputs.working_directory }}
+        run: |
+          if [ ! -f terragrunt.hcl ]; then
+            echo "Terragrunt configuration file not found in ${{ inputs.working_directory }}"
+            exit 1
+          fi
+          terragrunt --non-interactive ${{ inputs.action }}
+          exit_code=$?
+          echo "exit_code=$exit_code" >> $GITHUB_OUTPUT
+          exit $exit_code
+      - name: Upload Plan files
         uses: actions/upload-artifact@v7
+        if: ${{ contains(fromJSON('["apply", "destroy"]'), inputs.action) }}
         with:
-          name: ${{ steps.plan.outputs.artifact }}
-          path: ${{ runner.temp }}/iac-plans-${{ github.run_id }}-${{ github.run_attempt }}/*.tfplan
-          if-no-files-found: error
-          retention-days: 1
-      - name: Remove local plan candidates
-        if: ${{ always() }}
-        uses: actions/github-script@v8
-        with:
-          script: |
-            const fs = require('node:fs');
-            const path = require('node:path');
-            fs.rmSync(path.join(process.env.RUNNER_TEMP, `iac-plans-${context.runId}-${process.env.GITHUB_RUN_ATTEMPT}`),
-              {recursive: true, force: true});
-
-  # Same non-environment path as the original custom Terragrunt step. No deployment approval.
-  custom:
-    name: Run custom Terragrunt command
-    needs: preload
-    if: ${{ needs.preload.outputs.operation == 'custom' }}
-    runs-on: ${{ needs.preload.outputs.runner_set }}
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - uses: cloudopsworks/blueprints/ci/common/install/runner-tools@v5.10
-      - uses: gruntwork-io/terragrunt-action@v3
-        with:
-          tofu_version: ${{ env.tofu_version }}
-          tg_version: ${{ env.tg_version }}
-      - name: Run the requested command in the validated unit
-        uses: actions/github-script@v8
-        env:
-          IAC_SCOPE: ${{ needs.preload.outputs.scope }}
-          IAC_ARGUMENTS: ${{ needs.preload.outputs.arguments }}
-          TF_INPUT: 'false'
-          GH_TOKEN: ${{ secrets.BOT_TOKEN }}
-          AWS_ACCESS_KEY_ID: ${{ secrets.DEPLOYMENT_AWS_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.DEPLOYMENT_AWS_SECRET_ACCESS_KEY }}
-          AWS_SESSION_TOKEN: ${{ secrets.DEPLOYMENT_AWS_SESSION_TOKEN }}
-          ARM_CLIENT_ID: ${{ secrets.DEPLOYMENT_AZURE_SERVICE_ID }}
-          ARM_CLIENT_SECRET: ${{ secrets.DEPLOYMENT_AZURE_SERVICE_SECRET }}
-          ARM_TENANT_ID: ${{ secrets.DEPLOYMENT_AZURE_TENANT_ID }}
-          ARM_SUBSCRIPTION_ID: ${{ secrets.DEPLOYMENT_AZURE_SUBSCRIPTION_ID }}
-          GOOGLE_CREDENTIALS: ${{ secrets.DEPLOY_GCP_CREDENTIALS }}
-          HOOP_APIKEY: ${{ secrets.HOOP_INTEGRATION_API_KEY }}
-          HOOP_APIURL: ${{ vars.HOOP_INTEGRATION_API_URL }}
-          HELM_EXPERIMENTAL_OCI: '1'
-        with:
-          script: |
-            const args = JSON.parse(process.env.IAC_ARGUMENTS);
-            if (process.env.GH_TOKEN) {
-              const basic = Buffer.from('x-access-token:' + process.env.GH_TOKEN).toString('base64');
-              core.setSecret(basic);
-              Object.assign(process.env, {GIT_CONFIG_COUNT:'1', GIT_CONFIG_KEY_0:`http.${process.env.GITHUB_SERVER_URL}/.extraheader`, GIT_CONFIG_VALUE_0:'AUTHORIZATION: basic '+basic});
-            }
-            const {customArgv} = require('./.cloudopsworks/hooks/terragrunt-dispatch.cjs');
-            await exec.exec('terragrunt', customArgv(args), {cwd:process.env.IAC_SCOPE, silent:true});
-
+          name: environment-release-plan
+          include-hidden-files: true
+          path: |
+            .placeholder
+            **/tfplan.tfplan
+            **/tfplan.out
   deploy:
-    name: Approve ${{ inputs.action }} for ${{ needs.preload.outputs.target }}
-    needs: [preload, plan]
-    if: ${{ needs.plan.result == 'success' && contains(fromJSON('["apply","destroy"]'), needs.preload.outputs.operation) }}
+    name: Deploy Infrastructure
+    needs:
+      - preload
+      - plan
     runs-on: ${{ needs.preload.outputs.runner_set }}
+    if: ${{ needs.plan.outputs.run_deploy == 'true' }}
     environment:
-      name: ${{ needs.preload.outputs.target }}
+      name: ${{ inputs.environment }}
     steps:
-      - name: Recheck the approved commit before loading deployment credentials
-        uses: actions/github-script@v8
-        with:
-          script: |
-            const branch = context.payload.repository.default_branch;
-            const {data} = await github.rest.repos.getBranch({...context.repo, branch});
-            if (context.ref !== `refs/heads/${branch}` || !data.protected || data.commit.sha !== context.sha) {
-              throw new Error('The approved source is no longer the current default branch. Generate a fresh plan.');
-            }
+      - name: Install runner-tools
+        uses: cloudopsworks/blueprints/ci/common/install/runner-tools@v5.10
       - uses: actions/checkout@v6
         with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - uses: cloudopsworks/blueprints/ci/common/install/runner-tools@v5.10
-      - uses: gruntwork-io/terragrunt-action@v3
+          token: ${{ secrets.BOT_TOKEN }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@v7
+        with:
+          name: environment-release-plan
+          path: .
+          merge-multiple: true
+      - name: Setup Terragrunt and OpenTofu
+        id: setup_opentofu
+        uses: gruntwork-io/terragrunt-action@v3
         with:
           tofu_version: ${{ env.tofu_version }}
           tg_version: ${{ env.tg_version }}
-      - name: Download the plan candidates from this workflow run
-        if: ${{ (needs.preload.outputs.operation == 'apply' || needs.preload.outputs.operation == 'destroy') && needs.plan.outputs.artifact != '' }}
-        uses: actions/download-artifact@v7
-        with:
-          name: ${{ needs.plan.outputs.artifact }}
-          path: ${{ runner.temp }}/iac-saved-plans-${{ github.run_id }}-${{ github.run_attempt }}
-      - name: Run only the approved operation
-        uses: actions/github-script@v8
+      - name: Terragrunt ${{ inputs.action }} ${{ inputs.working_directory }}
+        id: apply
         env:
-          IAC_OPERATION: ${{ needs.preload.outputs.operation }}
-          IAC_SCOPE: ${{ needs.preload.outputs.scope }}
-          IAC_TARGET: ${{ needs.preload.outputs.target }}
-          IAC_MANIFEST: ${{ needs.plan.outputs.manifest }}
-          GH_TOKEN: ${{ secrets.BOT_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.BOT_TOKEN }}
           AWS_ACCESS_KEY_ID: ${{ secrets.DEPLOYMENT_AWS_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.DEPLOYMENT_AWS_SECRET_ACCESS_KEY }}
-          AWS_SESSION_TOKEN: ${{ secrets.DEPLOYMENT_AWS_SESSION_TOKEN }}
           ARM_CLIENT_ID: ${{ secrets.DEPLOYMENT_AZURE_SERVICE_ID }}
           ARM_CLIENT_SECRET: ${{ secrets.DEPLOYMENT_AZURE_SERVICE_SECRET }}
           ARM_TENANT_ID: ${{ secrets.DEPLOYMENT_AZURE_TENANT_ID }}
-          ARM_SUBSCRIPTION_ID: ${{ secrets.DEPLOYMENT_AZURE_SUBSCRIPTION_ID }}
-          GOOGLE_CREDENTIALS: ${{ secrets.DEPLOY_GCP_CREDENTIALS }}
+          GOOGLE_CREDENTIALS: ${{ secrets.DEPLOYMENT_GCP_CREDENTIALS }}
           HOOP_APIKEY: ${{ secrets.HOOP_INTEGRATION_API_KEY }}
           HOOP_APIURL: ${{ vars.HOOP_INTEGRATION_API_URL }}
-          HELM_EXPERIMENTAL_OCI: '1'
-        with:
-          script: |
-            const fs = require('node:fs');
-            const path = require('node:path');
-            const {createHash} = require('node:crypto');
-            const {
-              IAC_OPERATION: operation, IAC_SCOPE: scope, IAC_TARGET: target, GH_TOKEN: readToken,
-              IAC_MANIFEST: manifest,
-            } = process.env;
-            const workspace = fs.realpathSync(process.env.GITHUB_WORKSPACE);
-            const scopeDir = path.resolve(workspace, scope);
-            const bundle = path.join(fs.realpathSync(process.env.RUNNER_TEMP), `iac-saved-plans-${context.runId}-${process.env.GITHUB_RUN_ATTEMPT}`);
-            if (readToken) {
-              const basic = Buffer.from(`x-access-token:${readToken}`).toString('base64');
-              core.setSecret(basic);
-              process.env.GIT_CONFIG_COUNT = '1';
-              process.env.GIT_CONFIG_KEY_0 = `http.${process.env.GITHUB_SERVER_URL}/.extraheader`;
-              process.env.GIT_CONFIG_VALUE_0 = `AUTHORIZATION: basic ${basic}`;
-            }
-            const run = async (cwd, args) => {
-              const flags = ['--non-interactive', '--no-color', '--backend-require-bootstrap', '--disable-bucket-update'];
-              const {exitCode} = await exec.getExecOutput('terragrunt', ['run', ...flags, '--', ...args],
-                {cwd, silent: true, ignoreReturnCode: true});
-              if (exitCode !== 0) throw new Error(`Terragrunt ${operation} failed. Review first-party state before retrying.`);
-            };
-            if (operation === 'apply' || operation === 'destroy') {
-              const approved = JSON.parse(manifest);
-              if (approved.sha !== context.sha || approved.scope !== scope || approved.target !== target ||
-                  approved.operation !== operation || !Array.isArray(approved.entries) || approved.entries.length === 0) {
-                throw new Error('The saved plans are not bound to this operation, target, scope and commit.');
-              }
-              if (!fs.lstatSync(bundle).isDirectory() || fs.realpathSync(bundle) !== bundle ||
-                  fs.readdirSync(bundle).length !== approved.entries.length ||
-                  new Set(approved.entries.map(entry => entry.unit)).size !== approved.entries.length) {
-                throw new Error('The saved-plan artifact does not match the approved manifest.');
-              }
-              const verified = approved.entries.map(({unit, sha256}, index) => {
-                if (unit !== '.' && (!/^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)*$/u.test(unit) ||
-                    (scope === '.' && unit.split('/')[0] === 'sample'))) {
-                  throw new Error('The saved-plan manifest contains an invalid or external unit path.');
-                }
-                const unitDir = path.resolve(scopeDir, unit);
-                const planFile = path.join(bundle, `${index}.tfplan`);
-                if (fs.realpathSync(unitDir) !== unitDir ||
-                    !fs.lstatSync(path.join(unitDir, 'terragrunt.hcl'), {throwIfNoEntry: false})?.isFile() ||
-                    !fs.lstatSync(planFile, {throwIfNoEntry: false})?.isFile() ||
-                    createHash('sha256').update(fs.readFileSync(planFile)).digest('hex') !== sha256) {
-                  throw new Error('A saved plan is missing, altered or no longer corresponds to the approved scope.');
-                }
-                return {unitDir, planFile};
-              });
-              // Verify all plans before mutating any unit; every apply has an explicit binary plan.
-              for (const {unitDir, planFile} of verified) await run(unitDir, ['apply', '-input=false', planFile]);
-            } else {
-              throw new Error('Unexpected infrastructure mutation requested.');
-            }
-            core.notice(`Approved infrastructure operation finished: ${operation}.`);
-      - name: Remove downloaded plans
-        if: ${{ always() }}
-        uses: actions/github-script@v8
-        with:
-          script: |
-            const fs = require('node:fs');
-            const path = require('node:path');
-            fs.rmSync(path.join(process.env.RUNNER_TEMP, `iac-saved-plans-${context.runId}-${process.env.GITHUB_RUN_ATTEMPT}`),
-              {recursive: true, force: true});
+          HELM_EXPERIMENTAL_OCI: "1"
+          GITHUB_API_TOKEN: ${{ secrets.BOT_TOKEN }}
+        working-directory: ${{ inputs.working_directory }}
+        run: |
+          terragrunt --non-interactive run --all ${{ inputs.action == 'destroy' && 'apply' || inputs.action }} --out-dir ${{ github.workspace }}/${{ inputs.working_directory }}/.tfplans
+          exit_code=$?
+          echo "exit_code=$exit_code" >> $GITHUB_OUTPUT
+          exit $exit_code
+      # Create a VERSION file to use through the build
+      - name: Set Version File
+        env:
+          NEXT_VERSION: "${{ github.ref_name }}"
+        run: |
+          echo -n "$NEXT_VERSION" > VERSION

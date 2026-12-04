@@ -111,11 +111,8 @@ cd:
   automatic: false
 
   deployments:
-    # Manual deploys may select environments/<env> or a child by default.
-    # Override scopes for your layout; ['.'] explicitly grants the whole repository.
     develop:
       env: dev
-      # scopes: [landing-zones/dev, shared/dev-network]
     release:
       env: production
     test:
