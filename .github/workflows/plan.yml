@@ -32,8 +32,8 @@ permissions:
   checks: write
 
 env:
-  tofu_version: 1.11.4
-  tg_version: 0.99.4
+  tofu_version: 1.11.14
+  tg_version: 1.1.2
   workind_dir: .
 
 jobs:
@@ -77,6 +77,7 @@ jobs:
         with:
           token: ${{ secrets.BOT_TOKEN }}
           ref: ${{ github.head_ref }}
+          fetch-depth: 0
           persist-credentials: true
 
       - name: Label Pull Request
@@ -204,6 +205,7 @@ jobs:
       - name: Terragrunt Validate All
         id: validate
         env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           GITHUB_TOKEN: ${{ secrets.BOT_TOKEN }}
           AWS_ACCESS_KEY_ID: ${{ secrets.DEPLOYMENT_AWS_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.DEPLOYMENT_AWS_SECRET_ACCESS_KEY }}
@@ -215,9 +217,8 @@ jobs:
           GITHUB_API_TOKEN: ${{ secrets.BOT_TOKEN }}
         continue-on-error: true
         run: |
-          issue_num="${{ github.event.pull_request.number }}"
-          # Use the GitHub CLI to get the list of files changed in the PR, strip last part of the path and sort
-          changes=$(gh pr view $issue_num --json files --jq ".files.[].path" | sed 's/[^/]*$//' | grep -Ev ".git*|.cloudopsworks" | sort | uniq)
+          # Read changed PR paths from the full checkout.
+          changes=$(git -c core.quotePath=false diff --name-only "$BASE_SHA...HEAD" | sed 's/[^/]*$//' | grep -Ev ".git*|.cloudopsworks" | sort | uniq)
           echo "Changes: $changes"
           exit_code=0
           for item in $changes; do
@@ -238,6 +239,7 @@ jobs:
       - name: Terragrunt Check Updated Module Versions and Report
         id: check_version
         env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           GITHUB_TOKEN: ${{ secrets.BOT_TOKEN }}
           AWS_ACCESS_KEY_ID: ${{ secrets.DEPLOYMENT_AWS_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.DEPLOYMENT_AWS_SECRET_ACCESS_KEY }}
@@ -252,8 +254,8 @@ jobs:
         shell: bash
         run: |
           issue_num="$PULL_REQUEST_NUMBER"
-          # Use the GitHub CLI to get the list of files changed in the PR, strip last part of the path and sort
-          changes=$(gh pr view $issue_num --json files --jq ".files.[].path" | sed 's/[^/]*$//' | grep -Ev ".git*|.cloudopsworks" | sort | uniq)
+          # Read changed PR paths from the full checkout.
+          changes=$(git -c core.quotePath=false diff --name-only "$BASE_SHA...HEAD" | sed 's/[^/]*$//' | grep -Ev ".git*|.cloudopsworks" | sort | uniq)
           echo "Changes: $changes"
           exit_code=0
           for item in $changes; do
@@ -280,30 +282,98 @@ jobs:
             fi
           done
 
-      - name: Write comment on PR about validation results
+      - name: Plan changed Terragrunt units
+        id: pr_plan
+        if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GITHUB_TOKEN: ${{ secrets.BOT_TOKEN }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.DEPLOYMENT_AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.DEPLOYMENT_AWS_SECRET_ACCESS_KEY }}
+          ARM_CLIENT_ID: ${{ secrets.DEPLOYMENT_AZURE_SERVICE_ID }}
+          ARM_CLIENT_SECRET: ${{ secrets.DEPLOYMENT_AZURE_SERVICE_SECRET }}
+          ARM_TENANT_ID: ${{ secrets.DEPLOYMENT_AZURE_TENANT_ID }}
+          GOOGLE_CREDENTIALS: ${{ secrets.DEPLOYMENT_GCP_CREDENTIALS }}
+          HOOP_APIKEY: ${{ secrets.HOOP_INTEGRATION_API_KEY }}
+          HOOP_APIURL: ${{ vars.HOOP_INTEGRATION_API_URL }}
+          HELM_EXPERIMENTAL_OCI: "1"
+          GITHUB_API_TOKEN: ${{ secrets.BOT_TOKEN }}
+        shell: bash
+        run: |
+          plans=$(mktemp -d "$RUNNER_TEMP/pr-plans.XXXXXXXX")
+          rows="$plans/rows.md"
+          touch "$rows"
+          echo "rows=$rows" >> "$GITHUB_OUTPUT"
+          git diff --name-only -z "$BASE_SHA...HEAD" -- . ':(exclude).github/**' ':(exclude).cloudopsworks/**' |
+            while IFS= read -r -d '' file; do
+              unit=$(dirname -- "$file")
+              while [[ "$unit" != . && ! -f "$unit/terragrunt.hcl" ]]; do unit=$(dirname -- "$unit"); done
+              if [[ -f "$unit/terragrunt.hcl" ]]; then printf '%s\0' "$unit"; fi
+            done | sort -zu > "$plans/units"
+
+          failed=0
+          while IFS= read -r -d '' unit; do
+            if (cd -- "$unit" && terragrunt --non-interactive run --all --filter . --out-dir "$plans/saved/$unit" -- plan); then
+              # Terragrunt can explicitly exclude a unit, in which case there is no plan to report.
+              [[ -f "$plans/saved/$unit/tfplan.tfplan" ]] || continue
+              result=OK
+            else
+              result=FAILED
+              failed=1
+            fi
+            path=$(printf %s "$unit" | jq -Rrs '@html | gsub("\\|"; "&#124;") | gsub("[\r\n]"; " ")')
+            printf '| <code>%s</code> | %s |\n' "$path" "$result" >> "$rows"
+          done < "$plans/units"
+          exit "$failed"
+
+      - name: Build validation and plan summary
+        id: plan_summary
+        if: ${{ !cancelled() && github.event.pull_request.head.repo.full_name == github.repository }}
+        env:
+          FMT_STATUS: ${{ steps.fmt.outcome == 'success' && 'OK' || 'FAILED' }}
+          VALIDATE_STATUS: ${{ steps.validate.outcome == 'success' && 'OK' || 'FAILED' }}
+          PLAN_STATUS: ${{ steps.pr_plan.outcome }}
+          ROWS: ${{ steps.pr_plan.outputs.rows }}
+        shell: bash
+        run: |
+          body=$(mktemp)
+          marker='<!-- terragrunt-pr-plan -->'
+          {
+            echo "$marker"
+            printf 'Validation requested for Pull request.\n*Format check*: %s\n*Validation check*: %s\n\n### Terragrunt plans\n\n' "$FMT_STATUS" "$VALIDATE_STATUS"
+            if [[ -s "$ROWS" ]]; then
+              printf '%s\n' '| Path | Plan |' '| --- | --- |'
+              cat "$ROWS"
+            elif [[ "$PLAN_STATUS" == success ]]; then
+              echo 'No changed Terragrunt units were planned.'
+            else
+              echo 'Planning did not complete. See the workflow log.'
+            fi
+          } > "$body"
+          cat "$body" >> "$GITHUB_STEP_SUMMARY"
+          echo "body=$body" >> "$GITHUB_OUTPUT"
+
+      - name: Report validation and plans on the PR
+        if: ${{ !cancelled() && steps.plan_summary.outcome == 'success' }}
         uses: actions/github-script@v8
         env:
-          PULL_REQUEST_NUMBER: ${{ github.event.pull_request.number }}
-          FMT_EXIT_CODE: ${{ steps.fmt.outputs.exit_code == 0 && 'OK' || 'FAILED' }}
-          VALIDATE_EXIT_CODE: ${{ steps.validate.outputs.exit_code == 0 && 'OK' || 'FAILED' }}
+          SUMMARY_FILE: ${{ steps.plan_summary.outputs.body }}
         with:
           github-token: ${{ secrets.BOT_TOKEN }}
           script: |
-            const pull_request_number = '' + (process.env.PULL_REQUEST_NUMBER || '') + '';
-            const fmt_exit_code = '' + (process.env.FMT_EXIT_CODE || '') + '';
-            const validate_exit_code = '' + (process.env.VALIDATE_EXIT_CODE || '')
-            
-            
-            const output = `Validation requested for Pull request.
-            *Format check*: \`${fmt_exit_code}\`
-            *Validation check*: \`${validate_exit_code}\` `;
-            
-            github.rest.issues.createComment({
-              issue_number: pull_request_number,
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              body: output
+            const body = require('node:fs').readFileSync(process.env.SUMMARY_FILE, 'utf8');
+            const issue_number = context.issue.number;
+            const { data: bot } = await github.rest.users.getAuthenticated();
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              ...context.repo, issue_number, per_page: 100
             });
+            const prior = comments.find(c => c.user?.id === bot.id &&
+              c.body?.startsWith('<!-- terragrunt-pr-plan -->'));
+            if (prior) {
+              await github.rest.issues.updateComment({ ...context.repo, comment_id: prior.id, body });
+            } else {
+              await github.rest.issues.createComment({ ...context.repo, issue_number, body });
+            }
 
       - name: Hard Fail Validation Not Success
         env:

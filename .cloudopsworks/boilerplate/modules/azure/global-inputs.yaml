@@ -1,3 +1,11 @@
+##
+# (c) 2021-2026
+#     Cloud Ops Works LLC - https://cloudops.works/
+#     Find us on:
+#       GitHub: https://github.com/cloudopsworks
+#       WebSite: https://cloudops.works
+#     Distributed Under Apache v2.0 License
+#
 #Global inputs for all terraform modules
 
 # Sample VARS
@@ -10,7 +18,7 @@
 {{ template "runner_set" . }}
 {{- end }}
 {{- if .mongodb }}
-{{ template "mongodb_atlas" . }}
+{{ template "mongodb_atlas_azure" . }}
 {{- end }}
 {{- if .openai }}
 {{ template "openai" . }}
@@ -22,8 +30,8 @@
 account:
   tenant_id: {{ .tenant_id | quote }}
 
-#AWS IAM ROLE required variables for running terraform
+# AzureRM provider configuration
 default:
   subscription_id: {{ .default_subscription_id | quote }}
-  use_msi: {{ .use_msi | quote }}
+  use_msi: {{ .use_msi }}
   resource_provider_registrations: {{ .resource_provider_registrations | quote }}

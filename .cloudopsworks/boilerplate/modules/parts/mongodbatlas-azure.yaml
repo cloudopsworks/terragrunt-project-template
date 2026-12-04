@@ -1,5 +1,5 @@
-{{ define "mongodb_atlas" }}
-# MongoDB Atlas for module configuration
+{{ define "mongodb_atlas_azure" }}
+# MongoDB Atlas for Azure module configuration
 mongodb_atlas:
   secrets:
     keyvault_name: {{ .mongodb_secret_keyvault_name | quote }}

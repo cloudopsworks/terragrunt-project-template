@@ -23,14 +23,14 @@ terraform {
 {{- define "state_config_azurerm" -}}
 terraform {
   backend "azurerm" {
-    use_msi              = "${local.state_conf.azurerm.use_msi}"
-    use_azuread_auth     = "${local.state_conf.azurerm.use_azuread_auth}"
+    use_msi              = ${tobool(local.state_conf.azurerm.use_msi)}
+    use_azuread_auth     = ${tobool(local.state_conf.azurerm.use_azuread_auth)}
     tenant_id            = "${local.state_conf.azurerm.tenant_id}"
     subscription_id      = "${local.state_conf.azurerm.subscription_id}"
     resource_group_name  = "${local.state_conf.azurerm.resource_group_name}"
     storage_account_name = "${local.state_conf.azurerm.storage_account_name}"
     container_name       = "${local.state_conf.azurerm.container_name}"
     key                  = "${local.state_prefix}/terraform.state"
-  }",
-}",
+  }
+}
 {{- end -}}

@@ -37,8 +37,8 @@ permissions:
   issues: write
   checks: write
 env:
-  tofu_version: 1.11.4
-  tg_version: 0.99.4
+  tofu_version: 1.11.14
+  tg_version: 1.1.2
 jobs:
   preload:
     name: Preload Configuration
@@ -174,10 +174,44 @@ jobs:
           GITHUB_API_TOKEN: ${{ secrets.BOT_TOKEN }}
         working-directory: ${{ inputs.working_directory }}
         run: |
-          terragrunt --non-interactive run --all --out-dir ${{ github.workspace }}/${{ inputs.working_directory }}/.tfplans -- plan ${{ inputs.action == 'destroy' && '-destroy' || '' }} 
+          json_dir=$(mktemp -d "$RUNNER_TEMP/plan-json.XXXXXXXX")
+          echo "json_dir=$json_dir" >> "$GITHUB_OUTPUT"
+          terragrunt --non-interactive run --all --out-dir "$PWD/.tfplans" \
+            --json-out-dir "$json_dir" -- plan ${{ inputs.action == 'destroy' && '-destroy' || '' }}
           exit_code=$?
           echo "exit_code=$exit_code" >> $GITHUB_OUTPUT
           exit $exit_code
+      - name: Terraform Plan prettifier
+        if: ${{ !cancelled() && steps.plan.outputs.json_dir != '' }}
+        continue-on-error: true
+        uses: kishaningithub/setup-tf-summarize@v3
+        with:
+          github-token: ${{ secrets.BOT_TOKEN }}
+          tf-summarize-version: v0.3.20
+      - name: Summarize saved plans by directory
+        if: ${{ !cancelled() && steps.plan.outputs.json_dir != '' }}
+        env:
+          PLAN_JSON: ${{ steps.plan.outputs.json_dir }}
+          PLAN_STATUS: ${{ steps.plan.outcome }}
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
+        shell: bash
+        run: |
+          shopt -s globstar nullglob dotglob
+          plans=("$PLAN_JSON"/**/tfplan.json)
+          {
+            echo '## Terragrunt plan summary'
+            if [[ "$PLAN_STATUS" != success ]]; then
+              echo 'Planning failed. Only completed plans are shown below.'
+            fi
+            if (( ${#plans[@]} == 0 )); then echo 'No saved unit plans to summarize.'; fi
+            for plan in "${plans[@]}"; do
+              path=${plan#"$PLAN_JSON"/}
+              path=${path%tfplan.json}
+              directory="${WORKING_DIRECTORY%/}/${path%/}"
+              printf '\n### <code>%s</code>\n\n' "$(printf %s "${directory%/}" | jq -Rrs '@html | gsub("[\r\n]"; " ")')"
+              tf-summarize -md "$plan" || echo 'Summary unavailable; see the workflow log.'
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
       # Run terragrunt action with the action specified in inputs.action
       - name: "Terragrunt Custom action: ${{ inputs.action }} - ${{ inputs.working_directory }}"
         id: run_action
@@ -236,11 +270,6 @@ jobs:
           name: environment-release-plan
           path: .
           merge-multiple: true
-      - name: Terraform Plan prettifier
-        uses: kishaningithub/setup-tf-summarize@v3
-        with:
-          github-token: ${{ secrets.BOT_TOKEN }}
-          tf-summarize-version: v0.3.14
       - name: Setup Terragrunt and OpenTofu
         id: setup_opentofu
         uses: gruntwork-io/terragrunt-action@v3

@@ -17,8 +17,9 @@ variables:
     type: string
   - name: terraform_state_rg
     order: 3
-    description: "Terraform State Sotarge Account Resource Group Name"
+    description: "Terraform State Storage Account Resource Group Name"
     type: string
+    default: "terraform-state"
   - name: terraform_state_storage_account
     order: 4
     description: "Terraform State Storage Account Name"
@@ -27,17 +28,14 @@ variables:
     order: 5
     description: "Terraform State Storage Container Name"
     type: string
+    default: "terraform-state"
   - name: terraform_state_use_msi
     order: 6
-    description: "Use azure MSI to access terraform state"
-    type: bool
-    default: true
-    validations:
-      - required
-  - name: terraform_state_use_azuread
-    order: 7
-    description: "Use azuread authentication to access terraform state"
+    description: "Use managed identity to access Terraform state (false for service principal authentication)"
     type: bool
     default: false
-    validations:
-      - required
+  - name: terraform_state_use_azuread
+    order: 7
+    description: "Use Microsoft Entra data-plane authentication to access Terraform state instead of looking up an account key"
+    type: bool
+    default: true

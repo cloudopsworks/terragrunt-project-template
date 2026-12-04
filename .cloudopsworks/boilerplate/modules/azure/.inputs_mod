@@ -1,0 +1,9 @@
+tenant_id: {{ .tenant_id | quote }}
+default_subscription_id: {{ .default_subscription_id | quote }}
+use_msi: {{ .use_msi }}
+resource_provider_registrations: {{ .resource_provider_registrations | quote }}
+{{- if .mongodb }}
+mongodb_secret_keyvault_name: {{ .mongodb_secret_keyvault_name | quote }}
+mongodb_secret_keyvault_resourcegroup_name: {{ .mongodb_secret_keyvault_resourcegroup_name | quote }}
+mongodb_secret_name_filter: {{ .mongodb_secret_name_filter | quote }}
+{{- end }}
