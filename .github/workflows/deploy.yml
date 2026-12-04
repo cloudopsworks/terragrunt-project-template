@@ -102,6 +102,7 @@ jobs:
       - preload
     runs-on: ${{ needs.preload.outputs.runner_set }}
     outputs:
+      spaces: ${{ steps.deploy_conf.outputs.spaces }}
       run_deploy: ${{ contains(fromJSON('["apply", "destroy"]'), inputs.action) && 'true' || 'false' }}
     steps:
       - name: Install runner-tools
@@ -127,6 +128,10 @@ jobs:
         run: |
           result=$(yq -o=json -I=0 '.cd.deployments' .cloudopsworks/cloudopsworks-ci.yaml)
           echo "result=$result" >> $GITHUB_OUTPUT
+          if [[ -f state_conf.yaml ]]; then
+            spaces=$(yq 'has("spaces")' state_conf.yaml)
+            echo "spaces=$spaces" >> "$GITHUB_OUTPUT"
+          fi
       - name: Setup OpenTofu
         id: setup_opentofu
         uses: opentofu/setup-opentofu@v2
@@ -147,7 +152,7 @@ jobs:
           ARM_CLIENT_ID: ${{ secrets.DEPLOYMENT_AZURE_SERVICE_ID }}
           ARM_CLIENT_SECRET: ${{ secrets.DEPLOYMENT_AZURE_SERVICE_SECRET }}
           ARM_TENANT_ID: ${{ secrets.DEPLOYMENT_AZURE_TENANT_ID }}
-          GOOGLE_CREDENTIALS: ${{ secrets.DEPLOYMENT_GCP_CREDENTIALS }}
+          GOOGLE_CREDENTIALS: ${{ secrets.DEPLOY_GCP_CREDENTIALS }}
           HOOP_APIKEY: ${{ secrets.HOOP_INTEGRATION_API_KEY }}
           HOOP_APIURL: ${{ vars.HOOP_INTEGRATION_API_URL }}
           HELM_EXPERIMENTAL_OCI: "1"
@@ -155,6 +160,19 @@ jobs:
         shell: bash
         run: |
           tronador iac module -p ${{ inputs.working_directory }} --report-ghaction
+      - name: Check Spaces state credentials
+        if: ${{ steps.deploy_conf.outputs.spaces == 'true' }}
+        shell: bash
+        env:
+          STATE_KEY: ${{ secrets.DO_STATE_ACCESS_KEY_ID }}
+          STATE_SECRET: ${{ secrets.DO_STATE_SECRET_ACCESS_KEY }}
+        run: |
+          if [[ -z "$STATE_KEY" || -z "$STATE_SECRET" ]]; then
+            echo "::error::Spaces state requires DO_STATE_ACCESS_KEY_ID and DO_STATE_SECRET_ACCESS_KEY."
+            exit 1
+          fi
+          echo 'AWS_SESSION_TOKEN=' >> "$GITHUB_ENV"
+
       # Run Plan on the working directory only on apply plan or destroy actions (generate plan files)
       - name: "Terragrunt plan: ${{ inputs.working_directory }}"
         id: plan
@@ -162,12 +180,13 @@ jobs:
         #continue-on-error: ${{ steps.check_automatic.output.result != 'true' }}
         env:
           GITHUB_TOKEN: ${{ secrets.BOT_TOKEN }}
-          AWS_ACCESS_KEY_ID: ${{ secrets.DEPLOYMENT_AWS_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.DEPLOYMENT_AWS_SECRET_ACCESS_KEY }}
+          AWS_ACCESS_KEY_ID: ${{ secrets[steps.deploy_conf.outputs.spaces == 'true' && 'DO_STATE_ACCESS_KEY_ID' || 'DEPLOYMENT_AWS_ACCESS_KEY_ID'] }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets[steps.deploy_conf.outputs.spaces == 'true' && 'DO_STATE_SECRET_ACCESS_KEY' || 'DEPLOYMENT_AWS_SECRET_ACCESS_KEY'] }}
           ARM_CLIENT_ID: ${{ secrets.DEPLOYMENT_AZURE_SERVICE_ID }}
           ARM_CLIENT_SECRET: ${{ secrets.DEPLOYMENT_AZURE_SERVICE_SECRET }}
           ARM_TENANT_ID: ${{ secrets.DEPLOYMENT_AZURE_TENANT_ID }}
-          GOOGLE_CREDENTIALS: ${{ secrets.DEPLOYMENT_GCP_CREDENTIALS }}
+          DIGITALOCEAN_TOKEN: ${{ secrets.DIGITALOCEAN_TOKEN }}
+          GOOGLE_CREDENTIALS: ${{ secrets.DEPLOY_GCP_CREDENTIALS }}
           HOOP_APIKEY: ${{ secrets.HOOP_INTEGRATION_API_KEY }}
           HOOP_APIURL: ${{ vars.HOOP_INTEGRATION_API_URL }}
           HELM_EXPERIMENTAL_OCI: "1"
@@ -219,12 +238,13 @@ jobs:
         #continue-on-error: ${{ steps.check_automatic.output.result != 'true' }}
         env:
           GITHUB_TOKEN: ${{ secrets.BOT_TOKEN }}
-          AWS_ACCESS_KEY_ID: ${{ secrets.DEPLOYMENT_AWS_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.DEPLOYMENT_AWS_SECRET_ACCESS_KEY }}
+          AWS_ACCESS_KEY_ID: ${{ secrets[steps.deploy_conf.outputs.spaces == 'true' && 'DO_STATE_ACCESS_KEY_ID' || 'DEPLOYMENT_AWS_ACCESS_KEY_ID'] }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets[steps.deploy_conf.outputs.spaces == 'true' && 'DO_STATE_SECRET_ACCESS_KEY' || 'DEPLOYMENT_AWS_SECRET_ACCESS_KEY'] }}
           ARM_CLIENT_ID: ${{ secrets.DEPLOYMENT_AZURE_SERVICE_ID }}
           ARM_CLIENT_SECRET: ${{ secrets.DEPLOYMENT_AZURE_SERVICE_SECRET }}
           ARM_TENANT_ID: ${{ secrets.DEPLOYMENT_AZURE_TENANT_ID }}
-          GOOGLE_CREDENTIALS: ${{ secrets.DEPLOYMENT_GCP_CREDENTIALS }}
+          DIGITALOCEAN_TOKEN: ${{ secrets.DIGITALOCEAN_TOKEN }}
+          GOOGLE_CREDENTIALS: ${{ secrets.DEPLOY_GCP_CREDENTIALS }}
           HOOP_APIKEY: ${{ secrets.HOOP_INTEGRATION_API_KEY }}
           HOOP_APIURL: ${{ vars.HOOP_INTEGRATION_API_URL }}
           HELM_EXPERIMENTAL_OCI: "1"
@@ -276,16 +296,30 @@ jobs:
         with:
           tofu_version: ${{ env.tofu_version }}
           tg_version: ${{ env.tg_version }}
+      - name: Check Spaces state credentials
+        if: ${{ needs.plan.outputs.spaces == 'true' }}
+        shell: bash
+        env:
+          STATE_KEY: ${{ secrets.DO_STATE_ACCESS_KEY_ID }}
+          STATE_SECRET: ${{ secrets.DO_STATE_SECRET_ACCESS_KEY }}
+        run: |
+          if [[ -z "$STATE_KEY" || -z "$STATE_SECRET" ]]; then
+            echo "::error::Spaces state requires DO_STATE_ACCESS_KEY_ID and DO_STATE_SECRET_ACCESS_KEY."
+            exit 1
+          fi
+          echo 'AWS_SESSION_TOKEN=' >> "$GITHUB_ENV"
+
       - name: Terragrunt ${{ inputs.action }} ${{ inputs.working_directory }}
         id: apply
         env:
           GITHUB_TOKEN: ${{ secrets.BOT_TOKEN }}
-          AWS_ACCESS_KEY_ID: ${{ secrets.DEPLOYMENT_AWS_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.DEPLOYMENT_AWS_SECRET_ACCESS_KEY }}
+          AWS_ACCESS_KEY_ID: ${{ secrets[needs.plan.outputs.spaces == 'true' && 'DO_STATE_ACCESS_KEY_ID' || 'DEPLOYMENT_AWS_ACCESS_KEY_ID'] }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets[needs.plan.outputs.spaces == 'true' && 'DO_STATE_SECRET_ACCESS_KEY' || 'DEPLOYMENT_AWS_SECRET_ACCESS_KEY'] }}
           ARM_CLIENT_ID: ${{ secrets.DEPLOYMENT_AZURE_SERVICE_ID }}
           ARM_CLIENT_SECRET: ${{ secrets.DEPLOYMENT_AZURE_SERVICE_SECRET }}
           ARM_TENANT_ID: ${{ secrets.DEPLOYMENT_AZURE_TENANT_ID }}
-          GOOGLE_CREDENTIALS: ${{ secrets.DEPLOYMENT_GCP_CREDENTIALS }}
+          DIGITALOCEAN_TOKEN: ${{ secrets.DIGITALOCEAN_TOKEN }}
+          GOOGLE_CREDENTIALS: ${{ secrets.DEPLOY_GCP_CREDENTIALS }}
           HOOP_APIKEY: ${{ secrets.HOOP_INTEGRATION_API_KEY }}
           HOOP_APIURL: ${{ vars.HOOP_INTEGRATION_API_URL }}
           HELM_EXPERIMENTAL_OCI: "1"

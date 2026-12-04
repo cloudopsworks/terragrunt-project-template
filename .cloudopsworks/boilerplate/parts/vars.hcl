@@ -1,3 +1,11 @@
+##
+# (c) 2021-2026
+#     Cloud Ops Works LLC - https://cloudops.works/
+#     Find us on:
+#       GitHub: https://github.com/cloudopsworks
+#       WebSite: https://cloudops.works
+#     Distributed Under Apache v2.0 License
+#
 {{- define "terragrunt_vars" }}
 # load local variables from state_conf.yaml
 locals {
@@ -19,6 +27,9 @@ locals {
   project            = local.global_vars.project.id
   region             = try(local.region_vars.region, local.global_vars.default.region)
   impersonate_sa     = try(local.region_vars.impersonate_sa, local.spoke_vars.impersonate_sa, local.global_vars.default.impersonate_sa)
+{{- end }}
+{{- if eq .target_cloud "digitalocean" }}
+  region             = try(local.region_vars.region, local.global_vars.default.region)
 {{- end }}
   state_prefix       = format("%s/%s", basename(get_repo_root()), path_relative_to_include())
 }

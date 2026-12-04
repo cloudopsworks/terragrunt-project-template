@@ -1,3 +1,11 @@
+##
+# (c) 2021-2026
+#     Cloud Ops Works LLC - https://cloudops.works/
+#     Find us on:
+#       GitHub: https://github.com/cloudopsworks
+#       WebSite: https://cloudops.works
+#     Distributed Under Apache v2.0 License
+#
 {{- define "state_config_s3" -}}
 terraform {
   backend "s3" {
@@ -15,8 +23,26 @@ terraform {
 terraform {
   backend "gcs" {
     bucket             = "${local.state_conf.gcs.bucket}"
+%{ if try(local.state_conf.gcs.kms_encryption_key, "") != "" ~}
     kms_encryption_key = "${local.state_conf.gcs.kms_encryption_key}"
+%{ endif ~}
     prefix             = "${local.state_prefix}/terraform.tfstate"
+  }
+}
+{{- end -}}
+{{- define "state_config_spaces" -}}
+terraform {
+  backend "s3" {
+    bucket                      = ${jsonencode(local.state_conf.spaces.bucket)}
+    region                      = "us-east-1"
+    key                         = "${local.state_prefix}/terraform.tfstate"
+    endpoints                   = { s3 = ${jsonencode(format("https://%s.digitaloceanspaces.com", regex("^[a-z0-9-]+$", local.state_conf.spaces.region)))} }
+    use_lockfile                = true
+    skip_credentials_validation = true
+    skip_region_validation      = true
+    skip_requesting_account_id  = true
+    skip_metadata_api_check     = true
+    skip_s3_checksum            = true
   }
 }
 {{- end -}}

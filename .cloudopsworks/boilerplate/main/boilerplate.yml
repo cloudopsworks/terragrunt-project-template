@@ -16,6 +16,7 @@ variables:
       - aws
       - azure
       - gcp
+      - digitalocean
     confirm: true
   - name: mongodb
     order: 1
@@ -75,13 +76,14 @@ variables:
 
   - name: state_type
     order: 9
-    description: "Select State type"
+    description: "Select State type (choose spaces for a DigitalOcean Spaces bucket)"
     type: enum
     default: "s3"
     options:
       - s3
       - gcs
       - azurerm
+      - spaces
     confirm: true
     validations:
       - required
@@ -111,7 +113,15 @@ dependencies:
   - name: aws_config
     template-url: ../modules/aws
     output-folder: .
-    skip: "{{ ne .target_cloud \"aws\" }}"
+    # Validate cross-input constraints before any dependency writes its files.
+    skip: >-
+      {{- if and (eq .state_type "spaces") (ne .target_cloud "digitalocean") -}}
+      {{ fail "Spaces state is supported by the DigitalOcean project scaffold only" }}
+      {{- end -}}
+      {{- if and (eq .target_cloud "digitalocean") (or .mongodb .openai .openrouter .hoop) -}}
+      {{ fail "The DigitalOcean project scaffold does not configure MongoDB Atlas, OpenAI, OpenRouter, or Hoop add-ons. Disable these initializer flags and configure any required add-ons in your units." }}
+      {{- end -}}
+      {{ ne .target_cloud "aws" }}
   - name: azure_config
     template-url: ../modules/azure
     output-folder: .
@@ -120,18 +130,26 @@ dependencies:
     template-url: ../modules/gcp
     output-folder: .
     skip: "{{ ne .target_cloud \"gcp\" }}"
+  - name: digitalocean_config
+    template-url: ../modules/digitalocean
+    output-folder: .
+    skip: "{{ ne .target_cloud \"digitalocean\" }}"
   - name: aws_state_config
     template-url: ../states/aws
     output-folder: .
     skip: "{{ ne .state_type \"s3\" }}"
   - name: gcp_state_config
-    template-url: ../states/gcp
+    template-url: ../states/gcs
     output-folder: .
     skip: "{{ ne .state_type \"gcs\" }}"
   - name: azure_state_config
     template-url: ../states/azurerm
     output-folder: .
     skip: "{{ ne .state_type \"azurerm\" }}"
+  - name: spaces_state_config
+    template-url: ../states/spaces
+    output-folder: .
+    skip: "{{ ne .state_type \"spaces\" }}"
   - name: cicd
     template-url: ../modules/cicd
     output-folder: .cloudopsworks/
