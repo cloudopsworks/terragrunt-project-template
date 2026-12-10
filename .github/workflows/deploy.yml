@@ -37,8 +37,9 @@ permissions:
   issues: write
   checks: write
 env:
-  tofu_version: 1.11.14
-  tg_version: 1.1.2
+  tofu_version: 1.12.12
+  tg_version: 1.2.4
+  tfsummarize_version: v0.3.20
 jobs:
   preload:
     name: Preload Configuration
@@ -206,7 +207,7 @@ jobs:
         uses: kishaningithub/setup-tf-summarize@v3
         with:
           github-token: ${{ secrets.BOT_TOKEN }}
-          tf-summarize-version: v0.3.20
+          tf-summarize-version: ${{ env.tfsummarize_version }}
       - name: Summarize saved plans by directory
         if: ${{ !cancelled() && steps.plan.outputs.json_dir != '' }}
         env:
